@@ -1,0 +1,20 @@
+\begin{tikzpicture}[x=0.013cm, y=0.6cm, font=\small]
+  \foreach \tick in {0,100,200,300,400,500,600,700} {
+    \draw[black!20] (\tick,0.45) -- (\tick,7.45);
+    \node[below, font=\scriptsize] at (\tick,0.45) {\tick};
+  }
+  \foreach \reason/\totalrules/\row in {
+    List of maps/659/7,
+    Condition/331/6,
+    Field/206/5,
+    Modifier/126/4,
+    Duplicate field/71/3,
+    Multi-predicate negation/10/2,
+    Wildcard/6/1} {
+    \node[left, inner xsep=5pt] at (0,\row) {\reason};
+    \fill[blue!52!black] (0,\row-0.27) rectangle (\totalrules,\row+0.27);
+    \node[right, font=\scriptsize] at (\totalrules,\row) {\totalrules};
+  }
+  \draw[black!65] (0,0.45) -- (700,0.45);
+  \node[below, font=\scriptsize] at (350,-0.25) {Rules carrying the reason code};
+\end{tikzpicture}

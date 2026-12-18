@@ -11,10 +11,11 @@ import os
 import platform
 import tempfile
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import yaml
 
@@ -31,8 +32,6 @@ def discover_rule_files(input_path: Path) -> list[Path]:
     - Thư mục: quét đệ quy, sắp xếp theo đường dẫn để kết quả ổn định.
     """
     input_path = input_path.expanduser()
-    if input_path.is_file() or not input_path.exists():
-        return [input_path.resolve()]
     if not input_path.is_dir():
         return [input_path.resolve()]
 
@@ -74,7 +73,7 @@ def report_meta(started: float) -> dict[str, Any]:
     }
 
 
-def reason_histogram(records: list[dict[str, Any]]) -> dict[str, int]:
+def reason_histogram(records: Iterable[dict[str, Any]]) -> dict[str, int]:
     """Đếm mã lỗi trên từng record, mỗi mã một lần. Khóa sort để summary ổn định."""
     counts: dict[str, int] = {}
     for record in records:
@@ -98,23 +97,10 @@ def reason_histogram(records: list[dict[str, Any]]) -> dict[str, int]:
     return {code: counts[code] for code in sorted(counts)}
 
 
-def _as_input_list(input_path: Path | Sequence[Path]) -> list[Path]:
-    if isinstance(input_path, Path):
-        return [input_path]
-    return list(input_path)
-
-
-def _deduped_resolved(inputs: Sequence[Path]) -> list[Path]:
+def _deduped_resolved(inputs: Path | Sequence[Path]) -> list[Path]:
     """Giữ thứ tự flag, bỏ path resolve trùng."""
-    seen: set[Path] = set()
-    out: list[Path] = []
-    for raw in inputs:
-        resolved = raw.expanduser().resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        out.append(resolved)
-    return out
+    paths = [inputs] if isinstance(inputs, Path) else inputs
+    return list(dict.fromkeys(path.expanduser().resolve() for path in paths))
 
 
 def _input_field(inputs: Sequence[Path]) -> str | list[str]:
@@ -129,32 +115,16 @@ def _collect_rule_targets(
     path_base: Path | None,
 ) -> list[tuple[str, Path, str]]:
     """File YAML và input thiếu. Khử trùng theo resolve, sort theo rule_path."""
-    seen: set[Path] = set()
-    items: list[tuple[str, Path, str]] = []
+    targets: dict[Path, str] = {}
+    for path in inputs:
+        if path.is_dir():
+            for file in discover_rule_files(path):
+                targets.setdefault(file, "file")
+        else:
+            targets.setdefault(path, "file" if path.exists() else "missing")
 
-    def add(path: Path, kind: str) -> None:
-        resolved = path.resolve()
-        if resolved in seen:
-            return
-        seen.add(resolved)
-        items.append((_relative_path(resolved, path_base), resolved, kind))
-
-    for raw in inputs:
-        resolved = raw.expanduser().resolve()
-        if resolved.is_dir():
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            for file in discover_rule_files(resolved):
-                add(file, "file")
-            continue
-        if not resolved.exists():
-            add(resolved, "missing")
-            continue
-        add(resolved, "file")
-
-    items.sort(key=lambda item: item[0])
-    return items
+    items = [(_relative_path(path, path_base), path, kind) for path, kind in targets.items()]
+    return sorted(items, key=lambda item: item[0])
 
 
 def report_to_json(report: dict[str, Any]) -> str:
@@ -164,7 +134,7 @@ def report_to_json(report: dict[str, Any]) -> str:
 
 
 def commit_outputs(files: Sequence[tuple[Path, str]], *, force: bool) -> None:
-    """Ghi mọi đích, hoặc không ghi đích nào.
+    """Chuẩn bị tất cả file trước khi thay thế từng đích.
 
     Kiểm tra trùng path và file đã tồn tại trước khi tạo file tạm.
     Replace chỉ chạy sau khi mọi file tạm đã ghi xong.
@@ -205,13 +175,14 @@ def commit_outputs(files: Sequence[tuple[Path, str]], *, force: bool) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _sha256_text(text: str) -> str:
+def sha256_text(text: str) -> str:
     """SHA-256 của nội dung Unicode đã decode (UTF-8)."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _extract_metadata(data: dict[str, Any]) -> dict[str, Any]:
     """Lấy metadata từ mapping YAML. Field thiếu để null, không bịa giá trị."""
+    detection = data.get("detection")
     logsource = data.get("logsource")
     if not isinstance(logsource, dict):
         logsource = None
@@ -225,9 +196,7 @@ def _extract_metadata(data: dict[str, Any]) -> dict[str, Any]:
         "logsource": logsource,
         "tags": data.get("tags"),
         "falsepositives": data.get("falsepositives"),
-        "condition": (data.get("detection") or {}).get("condition")
-        if isinstance(data.get("detection"), dict)
-        else None,
+        "condition": detection.get("condition") if isinstance(detection, dict) else None,
     }
 
 
@@ -258,85 +227,46 @@ def parse_one(
     *,
     path_base: Path | None = None,
     source_commit: str | None = None,
+    _include_detection: bool = False,
 ) -> dict[str, Any]:
     """Đọc và parse một file Sigma. Lỗi được trả trong record, không raise."""
     rule_path = _relative_path(path, path_base)
 
-    if not path.is_file():
+    digest: str | None = None
+    metadata: dict[str, Any] | None = None
+
+    def fail(stage: str, code: str, message: str) -> dict[str, Any]:
         return _fail(
-            rule_path=rule_path,
-            sha256=None,
-            source_commit=source_commit,
-            stage="missing_path",
-            code="FILE_NOT_FOUND",
-            message=f"File not found: {path}",
+            rule_path=rule_path, sha256=digest, source_commit=source_commit,
+            stage=stage, code=code, message=message, metadata=metadata,
         )
+
+    if not path.is_file():
+        return fail("missing_path", "FILE_NOT_FOUND", f"File not found: {path}")
 
     # Đọc UTF-8; lỗi encoding → FAILED.
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        return _fail(
-            rule_path=rule_path,
-            sha256=None,
-            source_commit=source_commit,
-            stage="encoding",
-            code="ENCODING_ERROR",
-            message=str(exc),
-        )
+        return fail("encoding", "ENCODING_ERROR", str(exc))
     except OSError as exc:
-        return _fail(
-            rule_path=rule_path,
-            sha256=None,
-            source_commit=source_commit,
-            stage="other",
-            code="READ_ERROR",
-            message=str(exc),
-        )
+        return fail("other", "READ_ERROR", str(exc))
 
-    digest = _sha256_text(text)
+    digest = sha256_text(text)
 
     if not text.strip():
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="empty",
-            code="EMPTY_FILE",
-            message="File is empty.",
-        )
+        return fail("empty", "EMPTY_FILE", "File is empty.")
 
     # Bước YAML: chỉ cần một document dạng mapping.
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="yaml",
-            code="YAML_ERROR",
-            message=str(exc),
-        )
+        return fail("yaml", "YAML_ERROR", str(exc))
 
     if data is None:
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="empty",
-            code="EMPTY_YAML",
-            message="YAML document is empty or null.",
-        )
+        return fail("empty", "EMPTY_YAML", "YAML document is empty or null.")
     if not isinstance(data, dict):
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="yaml",
-            code="YAML_NOT_MAPPING",
-            message=f"Expected a mapping, got {type(data).__name__}.",
-        )
+        return fail("yaml", "YAML_NOT_MAPPING", f"Expected a mapping, got {type(data).__name__}.")
 
     metadata = _extract_metadata(data)
 
@@ -345,79 +275,36 @@ def parse_one(
         from sigma.collection import SigmaCollection
         from sigma.rule import SigmaRule
     except ImportError as exc:
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_MISSING",
-            message=str(exc),
-            metadata=metadata,
-        )
+        return fail("pysigma", "PYSIGMA_MISSING", str(exc))
 
     try:
-        collection = SigmaCollection.from_yaml(text)
+        # pySigma 2.0.2 dùng from_dicts sau khi đọc YAML. Tách bản sao để
+        # pySigma không thể thay đổi metadata hoặc detection của bản gốc.
+        collection = SigmaCollection.from_dicts([deepcopy(data)])
     except Exception as exc:  # noqa: BLE001 — mọi lỗi parse đều thành record FAILED
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_ERROR",
-            message=f"{type(exc).__name__}: {exc}",
-            metadata=metadata,
-        )
+        return fail("pysigma", "PYSIGMA_ERROR", f"{type(exc).__name__}: {exc}")
 
     if collection.errors:
         message = "; ".join(f"{type(item).__name__}: {item}" for item in collection.errors)
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_ERROR",
-            message=message,
-            metadata=metadata,
-        )
+        return fail("pysigma", "PYSIGMA_ERROR", message)
 
     rules = list(collection.rules)
     if len(rules) != 1 or not isinstance(rules[0], SigmaRule):
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_ERROR",
-            message=f"Expected exactly one SigmaRule, got {len(rules)} object(s).",
-            metadata=metadata,
+        return fail(
+            "pysigma", "PYSIGMA_ERROR",
+            f"Expected exactly one SigmaRule, got {len(rules)} object(s).",
         )
 
     rule = rules[0]
     if rule.errors:
         message = "; ".join(f"{type(item).__name__}: {item}" for item in rule.errors)
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_ERROR",
-            message=message,
-            metadata=metadata,
-        )
+        return fail("pysigma", "PYSIGMA_ERROR", message)
 
     try:
         for condition in rule.detection.parsed_condition:
             condition.parse(postprocess=True)
     except Exception as exc:  # noqa: BLE001
-        return _fail(
-            rule_path=rule_path,
-            sha256=digest,
-            source_commit=source_commit,
-            stage="pysigma",
-            code="PYSIGMA_CONDITION_ERROR",
-            message=f"{type(exc).__name__}: {exc}",
-            metadata=metadata,
-        )
+        return fail("pysigma", "PYSIGMA_CONDITION_ERROR", f"{type(exc).__name__}: {exc}")
 
     return {
         "rule_path": rule_path,
@@ -427,6 +314,7 @@ def parse_one(
         "failure_stage": None,
         "diagnostics": [],
         "metadata": metadata,
+        **({"detection": data.get("detection")} if _include_detection else {}),
     }
 
 
@@ -458,13 +346,14 @@ def parse_batch(
     *,
     path_base: Path | None = None,
     source_commit: str | None = None,
+    _include_detection: bool = False,
 ) -> dict[str, Any]:
     """Parse một hoặc nhiều file/thư mục. Một rule lỗi không dừng các rule khác.
 
     Path trùng sau resolve chỉ parse một lần. Record sort theo rule_path.
     """
     started = time.perf_counter()
-    inputs = _deduped_resolved(_as_input_list(input_path))
+    inputs = _deduped_resolved(input_path)
     if source_commit is None:
         for item in inputs:
             source_commit = lookup_source_commit(item)
@@ -486,7 +375,10 @@ def parse_batch(
             )
             continue
         records.append(
-            parse_one(path, path_base=path_base, source_commit=source_commit)
+            parse_one(
+                path, path_base=path_base, source_commit=source_commit,
+                _include_detection=_include_detection,
+            )
         )
 
     ok = sum(1 for item in records if item["parse_status"] == "OK")

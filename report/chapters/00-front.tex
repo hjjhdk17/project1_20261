@@ -1,0 +1,10 @@
+\phantomsection
+\addcontentsline{toc}{chapter}{Abstract}
+\chapter*{Abstract}
+A Sigma rule can describe a process by its image, command line or parent process. Wazuh needs the corresponding decoder fields and a pattern for each test. This project implements that translation in the Python command-line tool \texttt{sigma2wazuh}. It supports five fields, four modifiers and four forms of condition. When the tool cannot represent a condition, it records the reason and omits the rule from the XML.
+
+Of 1{,}193 Windows process-creation rules from SigmaHQ, 324 passed the initial checks. The mapper accepted 318. The generator converted 237 source rules (19.87\%) into 265 Wazuh rules. The most common obstacle was a selection containing a list of field maps. It was the only issue the analyser found in 334 rules.
+
+All 149 automated tests passed. Reusing the parsed YAML reduced the median time for a full conversion from 4.456 to 2.088 seconds on the test host. The XML stayed byte-identical.
+
+The laboratory trial covered seven Wazuh rules from six Sigma files. All seven produced the expected alerts. Neither of the two negative actions triggered a custom alert.

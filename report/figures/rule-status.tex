@@ -1,0 +1,33 @@
+\begin{tikzpicture}[
+  font=\small,
+  stage/.style={draw=black!65, fill=blue!4, rounded corners=2pt,
+    text width=32mm, align=center, inner sep=4pt, minimum height=12mm},
+  result/.style={stage, fill=white, text width=48mm},
+  arrow/.style={-{Stealth[length=2mm]}, semithick},
+  labeltext/.style={font=\scriptsize, align=center, fill=white, inner sep=1pt}
+]
+  \node[stage] (parse) at (0,0) {Parse YAML};
+  \node[stage] (analysis) at (0,-1.8) {Analyse support};
+  \node[stage] (map) at (0,-3.6) {Build IR};
+  \node[stage] (generate) at (0,-5.4) {Generate and\\validate XML};
+  \node[stage] (success) at (0,-7.2) {\texttt{SUCCESS}\\XML + JSON};
+  \node[result] (parsefailed) at (5.9,0) {\texttt{FAILED} at parse\\support status unset};
+  \node[result] (unsupported) at (5.9,-1.8) {\texttt{UNSUPPORTED} or\\\texttt{FAILED} at analysis};
+  \node[result] (mapfailed) at (5.9,-3.6) {\texttt{FAILED} at mapping};
+  \node[result] (refused) at (5.9,-5.4) {\texttt{UNSUPPORTED} or\\\texttt{FAILED} at conversion};
+  \node[result] (skipped) at (11.45,-1.8) {\texttt{SKIPPED} at conversion\\JSON record only};
+  \node[result] (lab) at (5.9,-7.2) {Selected rules only\\manager load and lab tests};
+
+  \draw[arrow] (parse) -- node[labeltext, left] {\texttt{OK}} (analysis);
+  \draw[arrow] (analysis) -- node[labeltext, left] {\texttt{ELIGIBLE}} (map);
+  \draw[arrow] (map) -- node[labeltext, left] {\texttt{MAPPED}} (generate);
+  \draw[arrow] (generate) -- (success);
+  \draw[arrow] (parse) -- (parsefailed);
+  \draw[arrow] (analysis) -- (unsupported);
+  \draw[arrow] (map) -- (mapfailed);
+  \draw[arrow] (generate) -- (refused);
+  \draw[arrow] (parsefailed.east) -| (skipped.north);
+  \draw[arrow] (unsupported) -- (skipped);
+  \draw[arrow] (mapfailed.east) -| (skipped.south);
+  \draw[arrow, dashed] (success) -- (lab);
+\end{tikzpicture}

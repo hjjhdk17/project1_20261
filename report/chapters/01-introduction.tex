@@ -1,0 +1,44 @@
+\chapter{Introduction}
+\label{ch:introduction}
+
+\section{Background and Motivation}
+A security team can use Sigma to share detection rules across monitoring platforms. Each YAML file describes a behaviour and the data needed to recognise it \cite{sigma-spec,sigma-repo}. In this project, Wazuh receives endpoint logs, extracts fields and evaluates XML rules against those fields \cite{wazuh-start,wazuh-analysis}.
+
+Consider a Sigma rule that looks for a process name at the end of an image path. In Wazuh, the test needs the decoder field \texttt{win.eventdata.image} and a regular expression anchored at the end of the value \cite{wazuh-rules,wazuh-pcre2}. Dropping the anchor would also match a longer filename. The XML could still load, leaving the operator unaware of the change.
+
+The command-line tool \texttt{sigma2wazuh} translates a defined subset of Sigma for Windows process creation. It checks each rule before generating XML. When a rule falls outside that subset, the operator can inspect the reason in a JSON report.
+
+\section{Objectives}
+\label{sec:objectives}
+The project has six objectives.
+
+\begin{enumerate}
+  \item Read and parse rules from the SigmaHQ directory \path{rules/windows/process_creation/}.
+  \item Document the supported fields, modifiers and conditions.
+  \item Refuse a conversion when the detection logic would not be preserved.
+  \item Check the XML structure and test rules with positive and negative examples.
+  \item Write a machine-readable report and a short console summary.
+  \item Send an optional Telegram summary after the files have been written.
+\end{enumerate}
+
+The tool uses pySigma to parse rules \cite{pysigma}. The project implements the field mapping, XML generator and optional Telegram notification.
+
+\section{Scope}
+\label{sec:scope}
+The corpus comes from \path{rules/windows/process_creation/} at SigmaHQ commit \path{ccbb0369507f796db0b0ae6854c8a2be471b9d84} \cite{sigma-repo}. All files declare \texttt{product: windows} and \texttt{category: process\_creation}. The analyser requires both values.
+
+\begin{itemize}
+  \item The five fields are \texttt{Image}, \texttt{CommandLine}, \texttt{ParentImage}, \texttt{OriginalFileName} and \texttt{User}.
+  \item A field can use an exact value or one of four modifiers. These are \texttt{startswith}, \texttt{endswith}, \texttt{contains} and \texttt{contains|all}.
+  \item A condition can name one selection, require all or one of the selections with a given prefix, or use \texttt{A and not B}.
+\end{itemize}
+
+The operator reviews and installs the generated rules manually. A successful conversion means the XML passed local checks. Testing on a manager requires representative events.
+
+\section{Contributions}
+The converter records the outcome of each processing stage. Its XML links each generated rule to a Sigma identifier and a source hash. These links make it possible to trace a laboratory alert back to the corresponding YAML file.
+
+The evaluation has two parts. The full snapshot measures how many rules the tool can translate. The laboratory trial checks whether selected rules fire on specific process launches.
+
+\section{Structure of the Report}
+Chapters~\ref{ch:background} and~\ref{ch:requirements} describe the rule formats and requirements. Chapters~\ref{ch:design} and~\ref{ch:implementation} explain the design and implementation. Chapter~\ref{ch:evaluation} presents the measurements. Chapter~\ref{ch:conclusion} discusses the results and future work.

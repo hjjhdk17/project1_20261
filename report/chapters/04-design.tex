@@ -1,0 +1,146 @@
+\chapter{System Analysis and Design}
+\label{ch:design}
+
+\section{Architectural Style}
+Figure~\ref{fig:context} shows where each step runs. The development host reads a fixed SigmaHQ snapshot and writes the XML and JSON files. The operator selects the rules to copy to the laboratory manager. Telegram can receive a summary of the conversion.
+
+\begin{figure}[htbp]
+\centering
+\input{figures/system-context}
+\caption{System context, from the SigmaHQ snapshot to local conversion, manual laboratory deployment, and optional Telegram notification.}
+\label{fig:context}
+\end{figure}
+
+The CLI loads the configuration and sets up logging. It calls the requested stage, writes the files and handles notification. Figure~\ref{fig:architecture} shows the dependencies for a full conversion.
+
+\begin{figure}[ht]
+\centering
+\input{figures/architecture}
+\caption{Module relationships for \texttt{convert}. Solid arrows show the main call or data flow. Dashed arrows show the optional notifier and the test-only consumer.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Processing Pipeline}
+The four commands in Figure~\ref{fig:pipeline} share one pipeline. Each command runs the preceding stages in memory and writes a report for the requested stage.
+
+\begin{enumerate}
+  \item \texttt{parse} resolves input paths, removes duplicates and sorts the files. It computes each hash and parses the rule.
+  \item \texttt{analyze} checks the log source and the features listed in Section~\ref{sec:scope}.
+  \item \texttt{map} builds an intermediate representation (IR) for eligible rules.
+  \item \texttt{convert} generates XML and checks it locally.
+\end{enumerate}
+
+Only mapped rules reach the generator. If the generator cannot express a condition, it records \texttt{UNSUPPORTED} and continues. Each source rule contributes to one term in the conversion summary.
+\[
+\textit{total} = \textit{success} + \textit{unsupported} + \textit{failed} + \textit{skipped}.
+\]
+
+\begin{figure}[ht]
+\centering
+\input{figures/pipeline}
+\caption{Operator pipeline. Unsupported and failed rules stay in the JSON report and do not become \texttt{<rule>} elements.}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Intermediate Representation and Statuses}
+The IR separates Sigma syntax from XML generation. It stores the source path, hash, metadata, selections and a condition tree. The tree combines selection references with \texttt{and}, \texttt{or} and \texttt{not}. Inside a selection, a \texttt{pred} node gives the target field, operator, values and case setting.
+
+Figure~\ref{fig:rule-status} shows how the final status depends on the earlier stages. A parse error leaves the support status unset. A rule that never reaches generation gets \texttt{SKIPPED}, even if mapping failed. For a generated rule, \texttt{xml\_valid} records the result of local validation.
+
+\begin{figure}[htbp]
+\centering
+\input{figures/rule-status}
+\caption{State transitions for one rule. The final report preserves earlier stage statuses when conversion is recorded as \texttt{SKIPPED}.}
+\label{fig:rule-status}
+\end{figure}
+
+\section{XML Generation Policy}
+\label{sec:xml-policy}
+The generator walks the condition tree and builds XML elements. Table~\ref{tab:regex} shows how each operator changes the pattern. The generator doubles backslashes and escapes regex metacharacters. It writes \texttt{\&}, \texttt{<} and \texttt{>} as \texttt{\textbackslash x26}, \texttt{\textbackslash x3C} and \texttt{\textbackslash x3E}.
+
+\begin{table}[ht]
+\centering
+\caption{PCRE2 pattern bodies for escaped values. The generator prefixes each body with \texttt{(?i)}.}
+\label{tab:regex}
+\small
+\begin{tabular}{@{}llp{6.4cm}@{}}
+\toprule
+Operator & Sigma form & Pattern body \\
+\midrule
+\texttt{eq} & exact value & \texttt{\textasciicircum v\$}, or \texttt{\textasciicircum(v1|v2)\$} \\
+\texttt{startswith} & \texttt{|startswith} & \texttt{\textasciicircum v}, or \texttt{\textasciicircum(v1|v2)} \\
+\texttt{endswith} & \texttt{|endswith} & \texttt{v\$}, or \texttt{(v1|v2)\$} \\
+\texttt{contains} & \texttt{|contains} & \texttt{v}, or \texttt{(v1|v2)} \\
+\texttt{contains\_all} & \texttt{|contains|all} & \texttt{(?s)(?=.*v1)(?=.*v2)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item An AND across distinct fields becomes one rule with several \texttt{<field>} elements \cite{wazuh-rules}. A repeated target name triggers \texttt{DUPLICATE\_FIELD\_UNSUPPORTED}.
+  \item A negated selection must contain exactly one predicate. The generator adds \texttt{negate="yes"} to that field. Multiple predicates trigger the error \path{NOT_MULTI_FIELD_UNSUPPORTED}.
+  \item A top-level \texttt{1 of} produces a separate rule for each branch. Each rule receives its own ID.
+  \item Alternative values for one field and operator share a pattern. Other nested OR expressions trigger \texttt{OR\_NESTED\_UNSUPPORTED}.
+\end{itemize}
+
+Listings~\ref{lst:wpbbin} and~\ref{lst:wpbbin-xml} show a complete example. The Sigma rule requires an exact path. Its \texttt{high} severity maps to level 12. The XML refers to parent rule \texttt{61603} and records the Sigma identifier and hash.
+
+\begin{listing}[ht]
+{\footnotesize\ttfamily
+\begin{flushleft}\setlength{\parindent}{0pt}
+detection:\\
+\quad selection:\\
+\qquad Image: 'C:\textbackslash Windows\textbackslash System32\textbackslash wpbbin.exe'\\
+\quad condition: selection\\
+level: high
+\end{flushleft}}
+\caption{Detection block and severity of the Wpbbin rule.}
+\label{lst:wpbbin}
+\end{listing}
+
+\begin{listing}[htbp]
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,breakanywhere=true]
+<rule id="100011" level="12">
+  <if_sid>61603</if_sid>
+  <field name="win.eventdata.image" type="pcre2">(?i)^C:\\\\Windows\\\\System32\\\\wpbbin\.exe$</field>
+  <description>UEFI Persistence Via Wpbbin - ProcessCreation</description>
+  <info type="text">sigma_id=4abc0ec4-db5a-412f-9632-26659cddf145; sha256=8a817e993f50538def08feb66c1b78cb9b3092680d40f7cc7053ae8b613421da</info>
+</rule>
+\end{Verbatim}
+\caption{Generated Wazuh XML for the curated Wpbbin rule. Long lines wrap for display.}
+\label{lst:wpbbin-xml}
+\end{listing}
+
+\noindent
+Each group of four backslashes in the pattern matches two in the decoded path. IDs start at 100000 by default and follow source path order. The XML group is \texttt{sigma,windows,process\_creation,}. The description comes from the Sigma title.
+
+\section{Reporting and Handoff}
+\label{sec:handoff}
+The distinction between \texttt{map} and \texttt{convert} matters for scripts. An unsupported wildcard causes \texttt{map} to exit with code 3. The same rule receives \texttt{SKIPPED} during conversion. That record alone leaves \texttt{convert} at code 0. Table~\ref{tab:exit} summarises the exit codes.
+
+\begin{table}[ht]
+\centering
+\caption{Exit status of \texttt{parse}, \texttt{analyze}, \texttt{map}, and \texttt{convert}.}
+\label{tab:exit}
+\begin{tabularx}{\textwidth}{@{}cX@{}}
+\toprule
+Code & Meaning \\
+\midrule
+0 & Outputs were written. The command may have skipped or refused rules. \\
+1 & Configuration or runtime error, or the output already exists and \texttt{-{}-force} was omitted. \\
+2 & The command line is not valid. \\
+3 & Outputs were written despite a failure. Parse and analysis errors count for all commands that run those stages. Mapping errors count for \texttt{map}. Generation and validation errors count for \texttt{convert}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Before writing, the CLI checks both destinations and prepares two temporary files. It replaces each destination atomically. An interruption between replacements can leave files from different runs. A write error returns code 1 and prevents notification.
+
+Figure~\ref{fig:sequence} shows the path after both writes succeed. A Telegram failure produces one line on standard error. The conversion exit code stays the same.
+
+\begin{figure}[ht]
+\centering
+\input{figures/sequence}
+\caption{File writes and optional notification during \texttt{convert -{}-notify}. Dashed arrows show returns.}
+\label{fig:sequence}
+\end{figure}

@@ -1,0 +1,45 @@
+\chapter{Conclusion and Future Work}
+\label{ch:conclusion}
+
+\section{Conclusion}
+The converter translated 237 of 1{,}193 Sigma rules (19.87\%) into 265 Wazuh rules. The JSON report accounts for every source file, including the 956 that produced no XML. The largest group of refusals involved selections written as lists of field maps.
+
+Reusing the loaded YAML cut the median time for a full conversion from 4.456 to 2.088 seconds. All ten benchmark runs produced identical XML. The selected laboratory file also matched the copy used on 19 November.
+
+Each of the seven selected Wazuh rules raised its expected alert. These included rule 100004, which required two strings in the same command line. Neither negative action triggered a custom rule. Section~\ref{sec:lab} describes the limits of that trial.
+
+Table~\ref{tab:objectives} maps the six objectives in Section~\ref{sec:objectives} to the recorded results.
+
+\begin{table}[ht]
+\centering
+\caption{Project objectives and the evidence recorded for each.}
+\label{tab:objectives}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X l@{}}
+\toprule
+No. & Result & Evidence \\
+\midrule
+1 & 1{,}193 process-creation files were parsed, with no duplicate identifier. & Sec.~\ref{sec:corpus} \\
+2 & The allowlist specifies the log source, five fields, four modifier forms, and four condition shapes. & Sec.~\ref{sec:scope} \\
+3 & 237 records succeeded, 81 were refused at conversion, and 875 were skipped. & Tab.~\ref{tab:convert} \\
+4 & All 149 automated tests passed. Seven selected Wazuh IDs produced the expected alert. & Secs.~\ref{sec:reproducibility}, \ref{sec:lab} \\
+5 & Each stage writes JSON. The \texttt{convert} command also writes XML. & Sec.~\ref{sec:handoff} \\
+6 & A live Telegram summary reported one successful conversion after both writes. & Sec.~\ref{sec:telegram} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Future Work}
+\subsection{Short-term improvements}
+The first extension to test is support for lists of field maps. This was the only analysis issue for 334 rules. Each of those rules would still need to pass mapping and generation. Tests should exercise each alternative separately and include events that match only part of a branch.
+
+Other candidates include wildcards, \texttt{windash}, \texttt{re} and validated ATT\&CK technique IDs.
+
+A larger trial should retain raw events alongside alerts. This would help distinguish a missing event from a failed match. The trial should cover near misses, missing fields and competing rules. Recording the exact Wazuh and Sysmon versions would make the results easier to reproduce.
+
+The offline suite could also run on Python 3.11 and 3.12. A second SigmaHQ snapshot with its own manifest would show how coverage changes as the rules evolve.
+
+\subsection{Towards Project II}
+Project~II could compare manually written and AI-assisted Sigma rules for the same behaviour. A small software inventory would identify relevant advisories. The study would then select behaviours visible in process-creation logs.
+
+Both groups would use the same labelled events and the same review process. The comparison would measure drafting time, successful conversions, manager load failures, missed detections and false alerts. Recording cases of shadowing would help explain missing alerts.

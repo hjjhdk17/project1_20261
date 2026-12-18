@@ -1,0 +1,92 @@
+\chapter{Theoretical Background}
+\label{ch:background}
+
+\section{SIEM and the Monitoring Workflow}
+A SIEM collects logs and checks them against detection rules. The laboratory uses Wazuh for this task \cite{wazuh-start}. The server decodes incoming events into fields and compares them with built-in and custom rules \cite{wazuh-components,wazuh-analysis}.
+
+Four components handle the events. An agent forwards logs from the endpoint. The server analyses them and raises alerts. The indexer stores the alerts, and the dashboard lets an operator search them \cite{wazuh-architecture,wazuh-components}. The converter prepares the XML rules for the server.
+
+\section{Wazuh Rules}
+A Wazuh rule has an identifier from 1 to 999999 and a level from 0 to 16 \cite{wazuh-rules}. In the laboratory, rule \texttt{61603} has level 0. It identifies process-creation events. Generated rules refer to this parent through \texttt{if\_sid}. Wazuh evaluates the children after the parent matches. The parent's \texttt{no\_full\_log} option controls whether alerts include the raw log \cite{wazuh-rules}.
+
+Each \texttt{<field>} tests a decoded value. When a rule lists several fields, every test must pass \cite{wazuh-rules}. The converter uses \texttt{type="pcre2"} for all patterns. It adds \texttt{negate="yes"} to invert a single test \cite{wazuh-pcre2,wazuh-rules}.
+
+Sigma defines five severity levels \cite{sigma-spec}. The project maps \texttt{informational}, \texttt{low}, \texttt{medium}, \texttt{high} and \texttt{critical} to 3, 5, 8, 12 and 15 respectively. The operator can change these values in \path{config/default.yaml}.
+
+\section{Sysmon Event ID 1}
+Sysmon records process creation as Event ID 1. The event can include the executable path, the command line, the parent process and a hash of the executable \cite{sysmon}.
+
+The Windows agent forwards events from \path{Microsoft-Windows-Sysmon/Operational}. Wazuh decodes them with \texttt{windows\_eventchannel}. In \path{0595-win-sysmon_rules.xml}, rule \texttt{61603} tests \texttt{win.system.eventID} against \texttt{\textasciicircum 1\$}. Figure~\ref{fig:parent-rule} shows the rule and its \texttt{sysmon\_event1} group.
+
+Table~\ref{tab:fields} compares the field names at three points in the workflow. The XML uses the decoder name. Indexed alerts add the prefix \texttt{data.} to that name. The project stores the mapping in \path{config/field_mapping.yaml}.
+
+\begin{table}[ht]
+\centering
+\caption{Field names in Sigma, Wazuh rules and indexed Sysmon events.}
+\label{tab:fields}
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Sigma field & Wazuh XML field name & Indexer field under \texttt{\_source} \\
+\midrule
+\texttt{Image} & \texttt{win.eventdata.image} & \texttt{data.win.eventdata.image} \\
+\texttt{CommandLine} & \texttt{win.eventdata.commandLine} & \texttt{data.win.eventdata.commandLine} \\
+\texttt{ParentImage} & \texttt{win.eventdata.parentImage} & \texttt{data.win.eventdata.parentImage} \\
+\texttt{OriginalFileName} & \texttt{win.eventdata.originalFileName} & \texttt{data.win.eventdata.originalFileName} \\
+\texttt{User} & \texttt{win.eventdata.user} & \texttt{data.win.eventdata.user} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In the laboratory alerts, each path separator appears as two backslashes in the decoded value. The generator doubles each backslash in a source path before escaping the result for the regular expression.
+
+\section{Sigma Rules}
+A Sigma rule requires a title, a log source and a detection block. Optional metadata includes an identifier, status, severity, tags and known false positives \cite{sigma-spec}. All 1{,}193 files use the same product and category. None specifies a service.
+
+Within \texttt{detection}, each named selection describes a set of tests. The \texttt{condition} tells the parser how to combine them. A field name can carry a modifier chain, as in \texttt{CommandLine|contains|all}. The supported string comparisons ignore case. Unescaped \texttt{*} and \texttt{?} can act as wildcards \cite{sigma-spec}.
+
+The project uses pySigma 2.0.2 to build the Sigma rule object and parse its condition \cite{pysigma}. The mapper and XML generator then translate the supported tests into Wazuh rules.
+
+Table~\ref{tab:features} counts a rule once per feature. Modifier rows count complete chains. For example, 803 rules use \texttt{contains} on its own. Counting that token anywhere in a chain raises the count to 1{,}001. A rule can appear in multiple rows.
+
+\begin{table}[ht]
+\centering
+\caption{Features in the 1,193 source rules. The last three rows show unsupported constructs.}
+\label{tab:features}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Feature & Rules & Role in this project \\
+\midrule
+\texttt{Image} & 942 & allowed field \\
+\texttt{CommandLine} & 939 & allowed field \\
+\texttt{OriginalFileName} & 587 & allowed field \\
+\texttt{ParentImage} & 247 & allowed field \\
+\texttt{User} & 14 & allowed field \\
+\texttt{endswith} & 949 & allowed modifier \\
+\texttt{contains} & 803 & allowed modifier \\
+\texttt{contains|all} & 367 & allowed modifier \\
+\texttt{startswith} & 42 & allowed modifier \\
+\midrule
+list of maps & 659 & unsupported selection shape \\
+\texttt{contains|windash} & 81 & unsupported modifier \\
+\texttt{re} & 41 & unsupported modifier \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{PCRE2}
+The generator selects the PCRE2 pattern syntax with \texttt{type="pcre2"} \cite{wazuh-pcre2,pcre2pattern}. Each pattern begins with \texttt{(?i)} for case-insensitive matching. The generator writes literal angle brackets as \texttt{\textbackslash x3C} and \texttt{\textbackslash x3E} to keep them separate from XML markup \cite{wazuh-regex}.
+
+An exact match uses the anchors \texttt{\textasciicircum} and \texttt{\$}. For \texttt{contains|all}, the generator adds a positive lookahead for each required value. The flag \texttt{(?s)} lets the dot match a newline \cite{pcre2pattern}.
+
+The local matcher runs the generated patterns with Python's \texttt{re} module. Section~\ref{sec:lab} reports the separate test of these patterns on the Wazuh manager.
+
+\section{MITRE ATT\&CK Tags}
+MITRE ATT\&CK describes adversary tactics and techniques \cite{mitre-attack,mitre-tactics}. Sigma rules can refer to these through tags in the \texttt{attack} namespace \cite{sigma-tags,sigma-spec}.
+
+Every source rule has at least one \texttt{attack.*} tag. The five most frequent tactic tags were Stealth (470 rules), Execution (371), Privilege Escalation (173), Persistence (155) and Credential Access (116). A rule can carry several tags.
+
+The XML stores the Sigma identifier and source hash in \texttt{<info>}. An operator can use them to look up the original tags in the YAML.
+
+\section{Related Work}
+SigmaHQ publishes pySigma backends that generate queries for Splunk and Elasticsearch \cite{sigma-splunk,sigma-elastic}. This project uses the same parser to produce Wazuh XML. Its output depends on the field names and parent rule in the laboratory.

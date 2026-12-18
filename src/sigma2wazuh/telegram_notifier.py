@@ -72,10 +72,7 @@ def notify_summary(
 
 
 def _env_value(name: str) -> str:
-    raw = os.environ.get(name)
-    if not isinstance(raw, str):
-        return ""
-    return raw.strip()
+    return os.environ.get(name, "").strip()
 
 
 def _message(

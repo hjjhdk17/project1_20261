@@ -127,6 +127,32 @@ def test_cli_curated_convert(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert len(tree.getroot().findall("rule")) == data["summary"]["rule_elements"]
 
 
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ("product: windows", "product: linux"),
+        ("category: process_creation", "category: file_event"),
+    ],
+)
+def test_cli_skips_out_of_scope_logsource(
+    tmp_path: Path, original: str, replacement: str
+) -> None:
+    rule = tmp_path / "out_of_scope.yml"
+    fixture = GOOD.read_text(encoding="utf-8")
+    rule.write_text(fixture.replace(original, replacement, 1), encoding="utf-8")
+
+    code, xml_path, report_path = _convert(tmp_path, rule)
+
+    assert code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    record = report["records"][0]
+    assert record["parse_status"] == "OK"
+    assert record["support_status"] == "UNSUPPORTED"
+    assert record["conversion_status"] == "SKIPPED"
+    assert report["summary"]["reasons"] == {"LOGSOURCE_UNSUPPORTED": 1}
+    assert ET.parse(xml_path).getroot().findall("rule") == []
+
+
 def test_cli_bad_yaml_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, xml_path, report_path = _convert(tmp_path, BAD_YAML)
     captured = capsys.readouterr()

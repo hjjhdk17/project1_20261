@@ -1,0 +1,30 @@
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw=black!65, rounded corners=2pt, align=center, fill=blue!4,
+    inner sep=4pt, minimum height=8mm},
+  arr/.style={-{Stealth[length=2mm]}, semithick}
+]
+  \node[box] (entry) at (0,0) {Console entry point};
+  \node[box] (cli) at (0,-1.15) {\texttt{cli.py}};
+  \node[box] (conf) at (-4.5,-2.55) {\texttt{config.py}\\\texttt{logging\_setup.py}};
+  \node[box] (gen) at (0,-2.55) {\texttt{wazuh\_generator.py}};
+  \node[box] (notify) at (4.5,-2.55) {\texttt{telegram\_notifier.py}};
+  \node[box] (map) at (0,-3.75) {\texttt{mapper.py}};
+  \node[box] (analysis) at (0,-4.95) {\texttt{support\_analyzer.py}};
+  \node[box] (parse) at (0,-6.15) {\texttt{parsing.py}};
+  \node[box, fill=white] (mapping) at (-4.5,-3.75) {\texttt{field\_mapping.yaml}};
+  \node[box, fill=white] (tests) at (4.5,-4.95)
+    {Local tests\\\texttt{evaluator.py}};
+  \node[box, fill=white] (output) at (4.5,-3.75) {Generated XML + JSON};
+
+  \draw[arr] (entry) -- (cli);
+  \draw[arr] (cli) -| (conf);
+  \draw[arr] (cli) -- (gen);
+  \draw[arr, dashed] (cli) -| (notify);
+  \draw[arr] (gen) -- (map);
+  \draw[arr] (map) -- (analysis);
+  \draw[arr] (analysis) -- (parse);
+  \draw[arr] (mapping) -- (map);
+  \draw[arr] (gen.east) -| (output.north west);
+  \draw[arr, dashed] (output) -- (tests);
+\end{tikzpicture}

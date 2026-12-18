@@ -1,0 +1,88 @@
+\chapter{Implementation}
+\label{ch:implementation}
+
+Table~\ref{tab:layout} shows where to find the source code, inputs and test results.
+
+\begin{table}[htbp]
+\centering
+\caption{Repository layout and artifact roles.}
+\label{tab:layout}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Path & Contents \\
+\midrule
+\path{src/sigma2wazuh/} & CLI, conversion stages, local matcher, configuration, and Telegram notifier \\
+\path{config/} & Default settings and the five decoder field mappings \\
+\path{input/sigma_rules/} & Pinned corpus, curated subset, manifest, feature inventory, and selection metadata \\
+\path{scripts/} & Dataset collection and verification tools and the Phase 9 XML selector \\
+\path{tests/} & Unit and CLI regression tests, fixtures, and the full-corpus case \\
+\path{docs/evidence/} & Local lab artifacts, including selected XML, manifest, and alert excerpts \\
+\path{reports/} & Local engineering notes and phase evaluations \\
+\path{report/} & LaTeX sources, figures, and the final PDF \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Configuration, Logging, and the CLI}
+\label{sec:cli}
+The CLI finds the project root by looking for \path{pyproject.toml} in the current directory and its parents. It resolves relative paths in \path{config/default.yaml} from that root. A command-line log level overrides the configured value.
+
+The default settings use 100000 as the first ID and 61603 as the parent. The configuration loader rejects a severity mapping outside the integer range 0--16. A missing or unknown severity in a mapped Sigma rule produces \texttt{LEVEL\_UNSUPPORTED} during conversion.
+
+The \texttt{validate-config} command prints a configuration summary. The four processing commands accept repeated \texttt{-{}-input} arguments and write JSON. Only \texttt{convert} writes XML and accepts \texttt{-{}-notify}.
+
+\section{Parsing}
+The parser reads each file as UTF-8 and normalises line endings. It hashes the text and loads the YAML. It then calls \texttt{SigmaCollection.from\_dicts} with a copy of the mapping. This keeps the original data available for analysis. The parser requires one Sigma rule and checks its condition.
+
+Each record includes the source path and any available metadata. Missing optional fields have the JSON value \texttt{null}. The parser looks for the source commit in a nearby \path{collection_metadata.json}. A file that fails to parse gets a diagnostic and a \texttt{FAILED} status.
+
+\section{Support Analysis}
+The analyser reads the source again and compares its hash with the parse record. If the hashes match, it reuses the original detection block. If the text changed, it loads the updated YAML. A read or YAML error at this step gives the rule a \texttt{FAILED} status.
+
+The analyser checks the product and category from the parse record. It reports \texttt{LOGSOURCE\_UNSUPPORTED} for a mismatch. It also checks the fields, modifiers and condition in Section~\ref{sec:scope}. Keyword searches, empty selections and lists of field maps fall outside the supported set.
+
+The analysis report lists every reason for refusal. A rule with both an unsupported field and an unsupported condition contributes to both counts in Table~\ref{tab:reasons}.
+
+\section{Field Mapping}
+The mapper looks up each target field in \path{config/field_mapping.yaml}. It uses \texttt{SigmaString} to distinguish wildcards from escaped literals \cite{sigma-spec}. An unescaped wildcard produces \texttt{WILDCARD\_UNSUPPORTED}. An escaped asterisk or question mark remains a literal. An empty string produces \texttt{VALUE\_UNSUPPORTED}. The mapper builds case-insensitive predicates and uses the same condition parser as the analyser.
+
+\section{XML Generation}
+The generator applies the translation rules in Section~\ref{sec:xml-policy}. It checks for illegal XML characters before assigning IDs. It then serialises the XML and parses it again. Local checks cover required tags, unique IDs and pattern compilation with Python \texttt{re}.
+
+If a rule fails validation, the generator removes all XML elements for that source record. If an error affects the whole document, the generator clears the group and marks all previously successful records as failed.
+
+\section{Laboratory Rule Selection}
+The selector reads the curated XML and its JSON report. It checks that each requested ID exists and belongs to a successful record with \texttt{xml\_valid=true}. It writes the selected rules and a manifest with the hashes of both XML files. The operator copies the selected file to the manager.
+
+\section{Local Matcher}
+The local matcher assumes that the event already matched parent rule 61603. It tests the patterns from the generated XML against a synthetic event. All fields must pass. A negated test requires a present field whose value fails to match the pattern. A missing field fails the test even under negation. An unsupported field type raises an error.
+
+\section{Telegram Notifier}
+With \texttt{-{}-notify}, the CLI reads the bot token and chat ID from the environment after both files are on disk. The notifier calls \texttt{sendMessage} with a ten-second timeout \cite{telegram-api}. The message gives the version, elapsed time, counts and output filenames. A failed request leaves the files and exit code unchanged.
+
+\section{Implementation Milestones}
+Table~\ref{tab:milestones} traces the implementation from dataset collection to the laboratory trial.
+
+\begin{table}[htbp]
+\centering
+\caption{Implementation and verification milestones from Phase 0 through Phase 9.}
+\label{tab:milestones}
+\small
+\begin{tabularx}{\textwidth}{@{}rl>{\raggedright\arraybackslash}X@{}}
+\toprule
+Phase & Version & Delivered or verified \\
+\midrule
+0 & -- & Pinned SigmaHQ snapshot, manifest, feature inventory, and curated sample \\
+1 & 0.1.0 & Package, configuration, logging, and \texttt{validate-config} \\
+2 & 0.2.0 & YAML and pySigma parsing, source metadata, and batch records \\
+3 & 0.3.0 & Support classification and coded refusals \\
+4 & 0.4.0 & Five lab-derived field mappings and a condition-tree IR \\
+5 & 0.5.0 & PCRE2 XML generation, deterministic IDs, and local validation \\
+6 & 0.6.0 & Local matcher with positive and negative fixture tests \\
+7 & 0.7.0 & Batch exit codes, output staging, and full-corpus regression \\
+8 & 0.8.0 & Optional Telegram summary with failure handling \\
+9 & 0.8.0 & Phase 9 selector, manager load check, and seven observed custom alerts \\
+\bottomrule
+\end{tabularx}
+\end{table}

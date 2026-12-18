@@ -81,14 +81,10 @@ def _require_int(data: dict[str, Any], key: str, label: str) -> int:
     return value
 
 
-def _resolve_path(project_root: Path, relative: str, label: str) -> Path:
-    """Resolve path trong YAML theo project root (không theo CWD)."""
+def _resolve_path(project_root: Path, relative: str) -> Path:
+    """Đường dẫn tương đối trong cấu hình được tính từ project root."""
     path = Path(relative)
-    if path.is_absolute():
-        return path
-    if not relative.strip():
-        raise ConfigError(f"Key {label} must be a non-empty path string")
-    return (project_root / path).resolve()
+    return path if path.is_absolute() else (project_root / path).resolve()
 
 
 def _parse_wazuh(section: dict[str, Any]) -> dict[str, Any]:
@@ -135,9 +131,8 @@ def validate_raw(data: object) -> dict[str, Any]:
     _require_str(project, "name", "project.name")
 
     paths = _require_mapping(root.get("paths"), "paths")
-    _require_str(paths, "rules_root", "paths.rules_root")
-    _require_str(paths, "output", "paths.output")
-    _require_str(paths, "reports", "paths.reports")
+    for key in ("rules_root", "output", "reports"):
+        _require_str(paths, key, f"paths.{key}")
 
     logging_section = _require_mapping(root.get("logging"), "logging")
     level = _require_str(logging_section, "level", "logging.level").upper()
@@ -147,15 +142,11 @@ def validate_raw(data: object) -> dict[str, Any]:
             f"Invalid logging.level: {logging_section['level']!r}; "
             f"expected {allowed}"
         )
-    # Chuẩn hóa level về chữ hoa để downstream dùng thống nhất.
-    logging_section = dict(logging_section)
-    logging_section["level"] = level
-
     wazuh = _parse_wazuh(_require_mapping(root.get("wazuh"), "wazuh"))
     return {
         "project": project,
         "paths": paths,
-        "logging": logging_section,
+        "logging": {**logging_section, "level": level},
         "wazuh": wazuh,
     }
 
@@ -181,9 +172,9 @@ def load_config(
     wazuh = checked["wazuh"]
     return ProjectConfig(
         project_name=checked["project"]["name"].strip(),
-        rules_root=_resolve_path(root, checked["paths"]["rules_root"], "paths.rules_root"),
-        output_dir=_resolve_path(root, checked["paths"]["output"], "paths.output"),
-        reports_dir=_resolve_path(root, checked["paths"]["reports"], "paths.reports"),
+        rules_root=_resolve_path(root, checked["paths"]["rules_root"]),
+        output_dir=_resolve_path(root, checked["paths"]["output"]),
+        reports_dir=_resolve_path(root, checked["paths"]["reports"]),
         logging_level=checked["logging"]["level"],
         wazuh_rule_id_base=wazuh["rule_id_base"],
         wazuh_if_sid=wazuh["if_sid"],

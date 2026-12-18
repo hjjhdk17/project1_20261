@@ -1,0 +1,65 @@
+\begin{tikzpicture}[
+  font=\scriptsize,
+  stage/.style={
+    draw=black!70,
+    fill=black!4,
+    rounded corners=1.5pt,
+    align=center,
+    minimum width=23mm,
+    minimum height=8.5mm,
+    inner sep=2pt
+  },
+  result/.style={
+    draw=black!70,
+    fill=white,
+    rounded corners=1.5pt,
+    align=center,
+    minimum width=26mm,
+    minimum height=8.5mm,
+    inner sep=2pt
+  },
+  opt/.style={
+    draw=black!55,
+    dashed,
+    rounded corners=1.5pt,
+    align=center,
+    minimum width=26mm,
+    minimum height=8.5mm,
+    inner sep=2pt,
+    fill=white
+  },
+  skip/.style={
+    draw=black!55,
+    dashed,
+    rounded corners=1.5pt,
+    align=center,
+    inner sep=3.5pt,
+    text width=48mm,
+    fill=black!2
+  },
+  arr/.style={-{Stealth[length=2mm]}, draw=black!75, semithick},
+  tag/.style={font=\tiny, fill=white, inner sep=1.2pt, align=center}
+]
+  \node[stage] (p) at (0,0) {\texttt{parse}\\YAML + pySigma};
+  \node[stage] (a) at (3.05,0) {\texttt{analyze}\\Log source + syntax};
+  \node[stage] (m) at (6.1,0) {\texttt{map}\\Decoder fields + IR};
+  \node[stage] (c) at (9.15,0) {\texttt{convert}\\Generate + validate};
+  \node[result] (files) at (12.45,0) {XML + JSON};
+
+  \node[skip, text width=96mm] (stop) at (4.575,-2.05)
+    {Rejected rules contribute to the JSON report};
+
+  \node[opt] (n) at (12.45,-2.05) {\texttt{-{}-notify}\\ optional};
+
+  \draw[arr] (p) -- (a);
+  \draw[arr] (a) -- (m);
+  \draw[arr] (m) -- (c);
+  \draw[arr] (c) -- node[tag, above] {write} (files);
+  \draw[arr] (p.south) -- (p.south |- stop.north);
+  \draw[arr] (a.south) -- (a.south |- stop.north);
+  \draw[arr] (m.south) -- (m.south |- stop.north);
+  \draw[arr] (c.south) -- (c.south |- stop.north);
+  \draw[arr, dashed] (files.south) --
+    node[tag, left=1.4mm] {after commit}
+    (n.north);
+\end{tikzpicture}

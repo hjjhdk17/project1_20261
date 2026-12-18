@@ -1,0 +1,57 @@
+\begin{tikzpicture}[
+  font=\scriptsize,
+  part/.style={
+    draw=black!70,
+    fill=black!4,
+    rounded corners=1.5pt,
+    align=center,
+    minimum width=23mm,
+    minimum height=8.5mm,
+    inner sep=2pt
+  },
+  life/.style={draw=black!35, thin},
+  act/.style={draw=black!60, fill=black!12},
+  call/.style={-{Stealth[length=1.8mm]}, draw=black!80},
+  back/.style={dashed, draw=black!55, {Stealth[length=1.8mm]}-},
+  lab/.style={font=\tiny, fill=white, inner sep=1.2pt, align=center}
+]
+  \node[part] (op)   at (0,0)     {Operator};
+  \node[part] (cli)  at (3.15,0)  {CLI};
+  \node[part] (pipe) at (6.35,0)  {Conversion pipeline};
+  \node[part] (disk) at (9.55,0)  {Filesystem};
+  \node[part] (tg)   at (12.7,0)  {Telegram};
+
+  \draw[life] (op.south)   -- ++(0,-8.05);
+  \draw[life] (cli.south)  -- ++(0,-8.05);
+  \draw[life] (pipe.south) -- ++(0,-8.05);
+  \draw[life] (disk.south) -- ++(0,-8.05);
+  \draw[life] (tg.south)   -- ++(0,-8.05);
+
+  \draw[act] ($(cli.south)+(-0.09,-1.15)$) rectangle ($(cli.south)+(0.09,-7.35)$);
+  \draw[act] ($(pipe.south)+(-0.09,-2.15)$) rectangle ($(pipe.south)+(0.09,-3.05)$);
+
+  \draw[call] ($(op.south)+(0,-1.15)$) --
+    node[lab, above] {\texttt{convert -{}-notify}}
+    ($(cli.south)+(-0.09,-1.15)$);
+  \draw[call] ($(cli.south)+(0.09,-2.15)$) --
+    node[lab, above] {build rules}
+    ($(pipe.south)+(-0.09,-2.15)$);
+  \draw[back] ($(cli.south)+(0.09,-3.05)$) --
+    node[lab, below] {XML + report}
+    ($(pipe.south)+(-0.09,-3.05)$);
+  \draw[call] ($(cli.south)+(0.09,-3.95)$) --
+    node[lab, above] {check destinations, stage and replace both files}
+    ($(disk.south)+(0,-3.95)$);
+  \draw[back] ($(cli.south)+(0.09,-4.55)$) --
+    node[lab, below] {files written}
+    ($(disk.south)+(0,-4.55)$);
+  \draw[call] ($(cli.south)+(0.09,-5.45)$) --
+    node[lab, above] {with \texttt{-{}-notify}, send summary}
+    ($(tg.south)+(0,-5.45)$);
+  \draw[back] ($(cli.south)+(0.09,-6.15)$) --
+    node[lab, below] {delivered or one stderr message}
+    ($(tg.south)+(0,-6.15)$);
+  \draw[back] ($(op.south)+(0,-7.35)$) --
+    node[lab, below] {exit 0 or 3}
+    ($(cli.south)+(-0.09,-7.35)$);
+\end{tikzpicture}

@@ -1,0 +1,62 @@
+\chapter{Requirements Analysis}
+\label{ch:requirements}
+
+\section{Functional Requirements}
+Table~\ref{tab:fr} lists the fourteen functional requirements. A partial translation can change which events match. The tool therefore omits a rule if any required test falls outside its scope. The conversion report gives each source file one final status.
+
+\begin{table}[ht]
+\centering
+\caption{Functional requirements and responsibilities.}
+\label{tab:fr}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{5.2cm}@{}}
+\toprule
+ID & Requirement & Implementation \\
+\midrule
+FR-01 & Accept files or directories. Record missing paths as failures. & \texttt{cli.py} and \texttt{parsing.py} \\
+FR-02 & Keep each rule's path, checksum, and source commit when that metadata is available. & \texttt{parsing.py} \\
+FR-03 & Record a rule that fails to parse, and continue with the rest of the batch. & \texttt{parsing.py} \\
+FR-04 & Copy metadata that is present in the YAML, and leave a missing optional field empty. & \texttt{parsing.py} \\
+FR-05 & Check the Windows process-creation log source and the detection allowlist before mapping. & \texttt{support\_analyzer.py} \\
+FR-06 & Map the five Sigma field names to the Wazuh paths observed on laboratory alerts. & \texttt{mapper.py} \\
+FR-07 & Convert only allowlisted constructs. Report anything else and omit it from the XML. & \texttt{support\_analyzer.py} \\
+FR-08 & Assign unique IDs within each output file. The default starting ID is 100000. & \texttt{wazuh\_generator.py} \\
+FR-09 & Check that the XML is well formed and that each pattern compiles. Confirm the file on the manager with \texttt{wazuh-analysisd -t}. & \texttt{wazuh\_generator.py} and operator \\
+FR-10 & Write JSON for the requested stage. Include XML for conversion. & \texttt{cli.py} and \texttt{wazuh\_generator.py} \\
+FR-11 & Isolate errors such as illegal XML characters to the affected record. & \texttt{wazuh\_generator.py} \\
+FR-12 & Provide positive and negative tests for the local matcher. & \texttt{evaluator.py} \\
+FR-13 & After conversion, optionally send a Telegram summary. Read the token from the environment. & \texttt{telegram\_notifier.py} \\
+FR-14 & Leave rules on disk by default. Select successful conversions for manual deployment. & selector script and manual procedure \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Before deployment, the operator checks for ID conflicts with rules already on the manager. FR-08 covers only the current output file.
+
+\section{Non-functional Requirements}
+\label{sec:nfr}
+Each module has a single role. The same input and configuration must yield the same records, counts and XML. A problem in one source file must leave the other records available for review. The manifest identifies the dataset by commit and records the SHA-256 of each file.
+
+The tests must run offline. Telegram credentials come from environment variables. Reports and error messages must omit the token and chat identifier.
+
+\section{Users and Operating Environment}
+The operator runs the tool on the development host and copies selected rules to the manager. Table~\ref{tab:environment} lists both environments.
+
+\begin{table}[ht]
+\centering
+\caption{Software baseline and evaluation environment.}
+\label{tab:environment}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Item & Configuration \\
+\midrule
+CLI version & \texttt{sigma2wazuh} 0.8.0, an \texttt{argparse} CLI \\
+Code baseline & \url{https://github.com/hjjhdk17/project1_20261}, branch \texttt{main}, base commit \texttt{da22940}. The working tree includes the log-source check, refactoring and YAML reuse. \\
+Python & Declared range \texttt{>=3.11,<4}. Offline recheck on Ubuntu 26.04.1 LTS with CPython 3.14.4. \\
+Pinned dependencies & \texttt{pySigma} 2.0.2, \texttt{PyYAML} 6.0.3, \texttt{pytest} 8.4.2. All versions are pinned in \texttt{requirements.lock}. \\
+Dataset & 1{,}193 SigmaHQ Windows process-creation rules, 23 curated copies, per-file SHA-256 manifest \\
+Wazuh laboratory & Wazuh 4.x manager and Windows 11 agent \texttt{windows11-lab} (ID \texttt{002}), reporting Sysmon Event ID 1. The manager records timestamps in UTC. \\
+\bottomrule
+\end{tabularx}
+\end{table}

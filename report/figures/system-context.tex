@@ -1,0 +1,34 @@
+\begin{tikzpicture}[
+  font=\small,
+  nodebox/.style={draw=black!65, rounded corners=2pt, align=center,
+    fill=white, minimum width=36mm, minimum height=11mm, inner sep=4pt},
+  panel/.style={draw=black!30, fill=blue!4, rounded corners=3pt, inner sep=5mm},
+  flow/.style={-{Stealth[length=2mm]}, semithick},
+  tag/.style={font=\scriptsize, align=center, fill=white, inner sep=1.5pt}
+]
+  \node[nodebox] (source) at (0,0) {SigmaHQ\\pinned snapshot};
+  \node[nodebox] (dataset) at (0,-1.8) {Corpus and curated set\\collection + manifest};
+  \node[nodebox] (cli) at (5.3,-1.8) {\texttt{sigma2wazuh} CLI\\parse, analyze, map, convert};
+  \node[nodebox] (telegram) at (11.05,-1.8) {Telegram Bot API\\conversion summary};
+  \node[nodebox] (file) at (5.3,-3.5) {Wazuh XML + JSON\\local output};
+  \node[nodebox] (select) at (5.3,-5.2) {Phase 9 selector\\deploy XML + manifest};
+  \node[nodebox] (agent) at (0,-7.4) {Windows 11 agent\\Sysmon Event ID 1};
+  \node[nodebox] (manager) at (5.3,-7.4) {Wazuh manager\\rule loading and matching};
+  \node[nodebox] (indexer) at (10.8,-7.4) {Wazuh indexer\\and dashboard};
+
+  \begin{scope}[on background layer]
+    \node[panel, fit=(dataset)(cli)(file)(select),
+      label={[font=\scriptsize,xshift=7mm]above:Development host}] {};
+    \node[panel, fit=(agent)(manager)(indexer),
+      label={[font=\scriptsize]below:Wazuh laboratory}] {};
+  \end{scope}
+
+  \draw[flow] (source) -- (dataset);
+  \draw[flow] (dataset) -- (cli);
+  \draw[flow] (cli) -- (file);
+  \draw[flow] (file) -- (select);
+  \draw[flow, dashed] (cli) -- node[tag, above] {\texttt{-{}-notify}} (telegram);
+  \draw[flow] (select) -- node[tag, right] {manual copy} (manager);
+  \draw[flow] (agent) -- node[tag, above] {events} (manager);
+  \draw[flow] (manager) -- node[tag, above] {alerts} (indexer);
+\end{tikzpicture}

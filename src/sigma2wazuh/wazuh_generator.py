@@ -8,11 +8,12 @@ from __future__ import annotations
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from sigma2wazuh.mapper import map_batch
-from sigma2wazuh.parsing import report_meta, write_report
+from sigma2wazuh.parsing import reason_histogram, report_meta, write_report
 
 # Tên group bọc toàn batch (cố định theo phạm vi MVP process_creation).
 _GROUP_NAME = "sigma,windows,process_creation,"
@@ -52,43 +53,25 @@ def pattern_for_pred(pred: dict[str, Any]) -> str:
     if op == "contains_all":
         # Lookahead độc lập; (?s) để . khớp cả xuống dòng.
         body = "(?s)" + "".join(f"(?=.*{e})" for e in escaped)
-    elif op == "eq":
-        body = f"^({'|'.join(escaped)})$" if len(escaped) > 1 else f"^{escaped[0]}$"
-    elif op == "startswith":
-        body = f"^({'|'.join(escaped)})" if len(escaped) > 1 else f"^{escaped[0]}"
-    elif op == "endswith":
-        body = f"({'|'.join(escaped)})$" if len(escaped) > 1 else f"{escaped[0]}$"
-    elif op == "contains":
+    elif op in ("eq", "startswith", "endswith", "contains"):
         body = f"({'|'.join(escaped)})" if len(escaped) > 1 else escaped[0]
+        if op in ("eq", "startswith"):
+            body = "^" + body
+        if op in ("eq", "endswith"):
+            body += "$"
     else:
         raise ValueError(f"Unsupported pred op: {op!r}")
 
     return f"(?i){body}" if case_i else body
 
 
-def _count_preds(node: dict[str, Any]) -> int:
-    """Đếm lá pred trong cây selection (AND/OR/pred)."""
-    kind = node.get("type")
-    if kind == "pred":
-        return 1
-    if kind in ("and", "or"):
-        return sum(_count_preds(c) for c in node.get("children", []))
-    return 0
-
-
-def _single_pred(node: dict[str, Any]) -> dict[str, Any] | None:
-    """Trả pred duy nhất nếu node chỉ còn đúng 1 pred; không thì None."""
-    if _count_preds(node) != 1:
-        return None
-    kind = node.get("type")
-    if kind == "pred":
-        return node
-    if kind in ("and", "or"):
+def _predicates(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Duyệt các lá pred để kiểm tra giới hạn của NOT."""
+    if node.get("type") == "pred":
+        yield node
+    elif node.get("type") in ("and", "or"):
         for child in node.get("children", []):
-            found = _single_pred(child)
-            if found is not None:
-                return found
-    return None
+            yield from _predicates(child)
 
 
 def _field_element(
@@ -154,136 +137,77 @@ def _has_duplicate_field_names(fields: list[ET.Element]) -> bool:
     return len(names) != len(set(names))
 
 
-def _resolve_ref(
-    selections: dict[str, Any], ref_node: dict[str, Any]
-) -> tuple[dict[str, Any] | None, str | None]:
-    """ref → selection node; thiếu tên → reason."""
-    name = ref_node.get("selection")
+def _fields_for_ref(
+    selections: dict[str, Any], node: dict[str, Any]
+) -> tuple[list[ET.Element] | None, str | None]:
+    """Đọc ref hoặc NOT(ref). Chỉ được phủ định một predicate."""
+    negate = node.get("type") == "not"
+    if negate:
+        node = node.get("child")
+    if not isinstance(node, dict) or node.get("type") != "ref":
+        return None, "OR_NESTED_UNSUPPORTED"
+    name = node.get("selection")
     if not isinstance(name, str) or name not in selections:
         return None, "SELECTION_REF_MISSING"
-    return selections[name], None
+
+    selection = selections[name]
+    if negate:
+        predicates = _predicates(selection)
+        selection = next(predicates, None)
+        if selection is None or next(predicates, None) is not None:
+            return None, "NOT_MULTI_FIELD_UNSUPPORTED"
+    return fields_from_selection(selection, negate=negate)
 
 
 def plan_rules(
     ir: dict[str, Any],
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Áp policy condition → list rule_plan hoặc (None, reason).
-
-    Mỗi plan: {\"fields\": [Element], \"description\": str, \"info\": str, ...meta}.
-    Chưa gắn rule id.
-    """
+    """OR tách mỗi ref thành một rule. AND gộp các field vào cùng rule."""
     selections = ir.get("selections") or {}
     cond = ir.get("condition")
     if not isinstance(cond, dict):
         return None, "CONDITION_MISSING"
 
+    kind = cond.get("type")
+    children = cond.get("children") or []
+    if kind == "or":
+        if not children or any(c.get("type") != "ref" for c in children):
+            return None, "OR_NESTED_UNSUPPORTED"
+        groups = [[child] for child in children]
+    elif kind == "ref":
+        groups = [[cond]]
+    elif kind == "and":
+        groups = [children]
+    elif kind == "not":
+        return None, "OR_NESTED_UNSUPPORTED"
+    else:
+        return None, "CONDITION_SHAPE_UNSUPPORTED"
+
     meta = ir.get("metadata") if isinstance(ir.get("metadata"), dict) else {}
     source = ir.get("source") if isinstance(ir.get("source"), dict) else {}
-    title = meta.get("title") or "Untitled Sigma rule"
     sigma_id = meta.get("id") or ""
     sha256 = source.get("sha256") or ""
-    info_text = f"sigma_id={sigma_id}; sha256={sha256}"
-
-    def _plan_from_fields(
-        fields: list[ET.Element],
-    ) -> tuple[list[dict[str, Any]] | None, str | None]:
-        if not fields:
+    plans = []
+    for group in groups:
+        fields = []
+        for node in group:
+            parts, error = _fields_for_ref(selections, node)
+            if error:
+                return None, error
+            assert parts is not None
+            fields.extend(parts)
+        if not fields and kind != "or":
             return None, "EMPTY_FIELDS"
         if _has_duplicate_field_names(fields):
             return None, "DUPLICATE_FIELD_UNSUPPORTED"
-        return [
-            {
-                "fields": fields,
-                "description": str(title),
-                "info": info_text,
-                "sigma_id": sigma_id,
-                "sha256": sha256,
-            }
-        ], None
-
-    # OR gốc các ref (1 of ...) → tách mỗi nhánh một rule.
-    if cond.get("type") == "or":
-        children = cond.get("children") or []
-        if not children or any(c.get("type") != "ref" for c in children):
-            return None, "OR_NESTED_UNSUPPORTED"
-        plans: list[dict[str, Any]] = []
-        for child in children:
-            sel, err = _resolve_ref(selections, child)
-            if err:
-                return None, err
-            assert sel is not None
-            fields, ferr = fields_from_selection(sel)
-            if ferr:
-                return None, ferr
-            assert fields is not None
-            if _has_duplicate_field_names(fields):
-                return None, "DUPLICATE_FIELD_UNSUPPORTED"
-            plans.append(
-                {
-                    "fields": fields,
-                    "description": str(title),
-                    "info": info_text,
-                    "sigma_id": sigma_id,
-                    "sha256": sha256,
-                }
-            )
-        return plans, None
-
-    # ref đơn.
-    if cond.get("type") == "ref":
-        sel, err = _resolve_ref(selections, cond)
-        if err:
-            return None, err
-        assert sel is not None
-        fields, ferr = fields_from_selection(sel)
-        if ferr:
-            return None, ferr
-        assert fields is not None
-        return _plan_from_fields(fields)
-
-    # AND: các ref dương + not(ref) (shape MVP and_not / all_of).
-    if cond.get("type") == "and":
-        fields: list[ET.Element] = []
-        for child in cond.get("children") or []:
-            if child.get("type") == "ref":
-                sel, err = _resolve_ref(selections, child)
-                if err:
-                    return None, err
-                assert sel is not None
-                parts, ferr = fields_from_selection(sel)
-                if ferr:
-                    return None, ferr
-                assert parts is not None
-                fields.extend(parts)
-            elif child.get("type") == "not":
-                inner = child.get("child")
-                if not isinstance(inner, dict) or inner.get("type") != "ref":
-                    return None, "OR_NESTED_UNSUPPORTED"
-                sel, err = _resolve_ref(selections, inner)
-                if err:
-                    return None, err
-                assert sel is not None
-                if _count_preds(sel) != 1:
-                    return None, "NOT_MULTI_FIELD_UNSUPPORTED"
-                pred = _single_pred(sel)
-                if pred is None:
-                    return None, "NOT_MULTI_FIELD_UNSUPPORTED"
-                fields.append(
-                    _field_element(
-                        pred["target_field"],
-                        pattern_for_pred(pred),
-                        negate=True,
-                    )
-                )
-            else:
-                # OR/AND lồng ngoài MVP → từ chối (không sinh gần đúng).
-                return None, "OR_NESTED_UNSUPPORTED"
-        return _plan_from_fields(fields)
-
-    if cond.get("type") == "not":
-        return None, "OR_NESTED_UNSUPPORTED"
-
-    return None, "CONDITION_SHAPE_UNSUPPORTED"
+        plans.append({
+            "fields": fields,
+            "description": str(meta.get("title") or "Untitled Sigma rule"),
+            "info": f"sigma_id={sigma_id}; sha256={sha256}",
+            "sigma_id": sigma_id,
+            "sha256": sha256,
+        })
+    return plans, None
 
 
 def _xml10_text_ok(text: str) -> bool:
@@ -349,14 +273,10 @@ def build_rule_element(
 ) -> ET.Element:
     """plan + id/level/if_sid → một thẻ <rule> (ElementTree)."""
     rule = ET.Element("rule", {"id": str(rule_id), "level": str(level)})
-    if_sid_el = ET.SubElement(rule, "if_sid")
-    if_sid_el.text = str(if_sid)
-    for field in plan["fields"]:
-        rule.append(field)
-    desc = ET.SubElement(rule, "description")
-    desc.text = plan["description"]
-    info = ET.SubElement(rule, "info", {"type": "text"})
-    info.text = plan["info"]
+    ET.SubElement(rule, "if_sid").text = str(if_sid)
+    rule.extend(plan["fields"])
+    ET.SubElement(rule, "description").text = plan["description"]
+    ET.SubElement(rule, "info", {"type": "text"}).text = plan["info"]
     return rule
 
 
@@ -398,23 +318,14 @@ def generate_batch(
 ) -> tuple[ET.Element, list[dict[str, Any]]]:
     """MAPPED → plan/XML; khác → SKIPPED. Sort theo rule_path rồi cấp ID."""
     root = ET.Element("group", {"name": _GROUP_NAME})
-    report_records: list[dict[str, Any]] = []
+    report_records = [_base_report_record(record) for record in records]
     used_ids: set[int] = set()
 
-    # Deterministic: cùng batch → cùng thứ tự ID.
-    ordered = sorted(
-        enumerate(records),
-        key=lambda pair: (str(pair[1].get("rule_path") or ""), pair[0]),
-    )
-    # Giữ thứ tự report theo input gốc; XML theo sort path.
-    by_index: dict[int, dict[str, Any]] = {}
-
-    for index, record in ordered:
-        item = _base_report_record(record)
+    # Giữ thứ tự report theo input, cấp ID theo rule_path (sort ổn định).
+    pairs = zip(records, report_records, strict=True)
+    for record, item in sorted(pairs, key=lambda pair: str(pair[0].get("rule_path") or "")):
         if record.get("map_status") != "MAPPED":
             item["conversion_status"] = "SKIPPED"
-            item["reason"] = None
-            by_index[index] = item
             continue
 
         ir = record.get("ir")
@@ -422,7 +333,6 @@ def generate_batch(
             item["conversion_status"] = "FAILED"
             item["reason"] = "IR_MISSING"
             item["diagnostics"] = [_diag("IR_MISSING", "MAPPED record has no ir dict")]
-            by_index[index] = item
             continue
 
         level, level_err = _level_for_ir(ir, level_map)
@@ -432,14 +342,12 @@ def generate_batch(
             item["diagnostics"] = [
                 _diag(level_err, f"Unsupported or missing Sigma level: {ir.get('metadata')}")
             ]
-            by_index[index] = item
             continue
 
         plans, reason = plan_rules(ir)
         if reason or plans is None:
             item["conversion_status"] = "UNSUPPORTED"
             item["reason"] = reason or "PLAN_FAILED"
-            by_index[index] = item
             continue
 
         char_problem = _xml_char_problem(plans)
@@ -448,19 +356,14 @@ def generate_batch(
             item["reason"] = "XML_INVALID_CHAR"
             item["diagnostics"] = [char_problem]
             item["rule_ids"] = []
-            by_index[index] = item
             continue
 
         ids = allocate_ids(len(plans), rule_id_base, used_ids)
         for plan, rid in zip(plans, ids, strict=True):
             root.append(build_rule_element(plan, rid, if_sid, level))
         item["conversion_status"] = "SUCCESS"
-        item["reason"] = None
         item["rule_ids"] = ids
-        by_index[index] = item
 
-    for i in range(len(records)):
-        report_records.append(by_index[i])
     return root, report_records
 
 
@@ -560,13 +463,6 @@ def validate_xml_tree(root: ET.Element) -> tuple[bool, list[dict[str, str]]]:
     return (len(diags) == 0), diags
 
 
-def _remove_rules_by_ids(root: ET.Element, id_strs: set[str]) -> None:
-    """Gỡ các <rule> có id thuộc tập (id đã chuẩn hóa str)."""
-    for child in list(root):
-        if child.tag == "rule" and child.get("id") in id_strs:
-            root.remove(child)
-
-
 def apply_xml_validation(
     root: ET.Element,
     records: list[dict[str, Any]],
@@ -578,88 +474,48 @@ def apply_xml_validation(
     """
     global_diags, by_rule_id = _collect_xml_diagnostics(root)
 
-    if global_diags:
-        for item in records:
-            if item["conversion_status"] == "SUCCESS":
-                item["xml_valid"] = False
-                item["diagnostics"] = list(global_diags)
-                item["conversion_status"] = "FAILED"
-                item["reason"] = "XML_VALIDATION_FAILED"
-                item["rule_ids"] = []
-            else:
-                item["xml_valid"] = None
-        # Không xuất XML khi lỗi toàn cục.
-        for child in list(root):
-            root.remove(child)
-        return False, list(global_diags)
-
     failed_count = 0
+    remove_ids: set[str] = set()
     for item in records:
         if item["conversion_status"] != "SUCCESS":
             item["xml_valid"] = None
             continue
 
-        # rule_ids (int) vs attribute XML (str) — luôn so khớp bằng str.
-        id_strs = [str(rid) for rid in item["rule_ids"]]
-        diags: list[dict[str, str]] = []
-        for rid in id_strs:
-            diags.extend(by_rule_id.get(rid, []))
-
+        ids = [str(rid) for rid in item["rule_ids"]]
+        diags = list(global_diags) or [d for rid in ids for d in by_rule_id.get(rid, [])]
+        item["xml_valid"] = not diags
         if diags:
             failed_count += 1
-            item["xml_valid"] = False
-            item["diagnostics"] = diags
-            item["conversion_status"] = "FAILED"
-            item["reason"] = "XML_VALIDATION_FAILED"
-            _remove_rules_by_ids(root, set(id_strs))
-            item["rule_ids"] = []
-        else:
-            item["xml_valid"] = True
-
-    batch_diags: list[dict[str, str]] = []
-    if failed_count:
-        batch_diags.append(
-            _diag(
-                "RECORDS_FAILED_VALIDATION",
-                f"records_failed_validation={failed_count}",
+            remove_ids.update(ids)
+            item.update(
+                diagnostics=diags, conversion_status="FAILED",
+                reason="XML_VALIDATION_FAILED", rule_ids=[],
             )
-        )
-    return True, batch_diags
+
+    if global_diags:
+        del root[:]
+        return False, global_diags
+    if failed_count:
+        root[:] = [
+            child for child in root
+            if child.tag != "rule" or child.get("id") not in remove_ids
+        ]
+        return True, [_diag(
+            "RECORDS_FAILED_VALIDATION", f"records_failed_validation={failed_count}"
+        )]
+    return True, []
 
 
-def _conversion_reasons(
+def _reason_records(
     report_records: list[dict[str, Any]],
     source_records: list[dict[str, Any]],
-) -> dict[str, int]:
-    """Mã trên report convert. SKIPPED lấy mã từ record map (wildcard, parse, unsupported)."""
-    counts: dict[str, int] = {}
-    for item, src in zip(report_records, source_records, strict=True):
-        found: set[str] = set()
-
-        def take(code: object) -> None:
-            if isinstance(code, str) and code and code not in found:
-                found.add(code)
-                counts[code] = counts.get(code, 0) + 1
-
-        status = item.get("conversion_status")
-        if status == "SUCCESS":
-            continue
-        if status == "FAILED":
-            take(item.get("reason"))
-            for diag in item.get("diagnostics") or []:
-                if isinstance(diag, dict):
-                    take(diag.get("code"))
-            continue
-        if status == "UNSUPPORTED":
-            take(item.get("reason"))
-            continue
-        for key in ("map_diagnostics", "unsupported_features", "diagnostics"):
-            for diag in src.get(key) or []:
-                if isinstance(diag, dict):
-                    take(diag.get("code"))
-        if not found:
-            take(src.get("map_status"))
-    return {code: counts[code] for code in sorted(counts)}
+) -> Iterator[dict[str, Any]]:
+    """SKIPPED dùng chẩn đoán ở bước trước. Các lỗi khác lấy từ convert."""
+    for item, source in zip(report_records, source_records, strict=True):
+        if item["conversion_status"] == "SKIPPED":
+            yield {**source, "conversion_status": "SKIPPED", "reason": None}
+        elif item["conversion_status"] != "SUCCESS":
+            yield item
 
 
 def convert_batch(
@@ -682,14 +538,7 @@ def convert_batch(
     )
     ok, diags = apply_xml_validation(root, report_records)
 
-    success = sum(1 for r in report_records if r["conversion_status"] == "SUCCESS")
-    unsupported = sum(
-        1 for r in report_records if r["conversion_status"] == "UNSUPPORTED"
-    )
-    failed = sum(1 for r in report_records if r["conversion_status"] == "FAILED")
-    skipped = sum(1 for r in report_records if r["conversion_status"] == "SKIPPED")
-    total = len(report_records)
-
+    counts = Counter(item["conversion_status"] for item in report_records)
     return {
         **report_meta(started),
         "input": mapped.get("input"),
@@ -711,13 +560,13 @@ def convert_batch(
         "xml_root": root,
         "records": report_records,
         "summary": {
-            "total": total,
-            "success": success,
-            "unsupported": unsupported,
-            "failed": failed,
-            "skipped": skipped,
+            "total": len(report_records),
+            "success": counts["SUCCESS"],
+            "unsupported": counts["UNSUPPORTED"],
+            "failed": counts["FAILED"],
+            "skipped": counts["SKIPPED"],
             "rule_elements": len(root.findall("rule")),
-            "reasons": _conversion_reasons(report_records, records),
+            "reasons": reason_histogram(_reason_records(report_records, records)),
         },
     }
 
@@ -740,8 +589,7 @@ def write_outputs(
     xml_path.parent.mkdir(parents=True, exist_ok=True)
     xml_path.write_text(xml_to_string(root), encoding="utf-8")
 
-    serializable = {k: v for k, v in report.items() if k != "xml_root"}
-    write_report(serializable, report_path)
+    write_report(report, report_path)
 
 
 def convert_from_input(

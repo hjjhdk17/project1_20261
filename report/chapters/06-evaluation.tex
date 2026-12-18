@@ -1,0 +1,233 @@
+\chapter{Laboratory Deployment and Evaluation}
+\label{ch:evaluation}
+
+The offline run measured how many Sigma rules the tool could convert. The laboratory trial checked whether selected Wazuh rules loaded and produced alerts for specific events.
+
+\section{Corpus and Curated Set}
+\label{sec:corpus}
+The source was \path{rules/windows/process_creation/} at SigmaHQ commit \path{ccbb0369507f796db0b0ae6854c8a2be471b9d84}. All 1{,}193 YAML files matched the manifest and parsed successfully. Each file had a title, identifier, status, level, detection block and condition. The identifiers were unique.
+
+The curated set contains 23 files copied byte for byte from the corpus. The selection script picked the smallest remaining file in each feature category. It broke ties by path. Most categories required a \texttt{stable} or \texttt{test} status. Separate categories covered other statuses. The choices appear in \path{input/sigma_rules/curated_selection.json}.
+
+This sample helps test individual features. The coverage calculation uses the full corpus.
+
+\section{Offline Conversion and Local Tests}
+\label{sec:offline}
+
+The analyser accepted 324 rules. Six contained wildcards that the mapper could not translate. Of the remaining 318, the generator rejected 71 for repeated fields and 10 for negation across multiple predicates. That left 237 successful conversions, or 19.87\% of the corpus (Table~\ref{tab:convert}).
+
+The 875 skipped rules comprise 869 analysis refusals and six mapping failures. No rule failed during XML generation or validation. Both datasets returned exit code 3 for \texttt{map} and 0 for \texttt{convert}.
+
+Of the 237 successful rules, 217 produced one XML element each. The other 20 had several branches and produced 48 elements in total. The 265 IDs run from 100000 to 100264. In the curated set, 11 rules produced 12 elements with IDs 100000 to 100011.
+
+\begin{table}[ht]
+\centering
+\caption{Pipeline results as a share of each input set. The last row counts XML elements.}
+\label{tab:convert}
+\small
+\begin{tabularx}{\textwidth}{@{}lrr>{\raggedright\arraybackslash}X@{}}
+\toprule
+Stage and status & Corpus (1,193) & Curated (23) & Interpretation \\
+\midrule
+Parse \texttt{OK} & 1,193 (100\%) & 23 (100\%) & YAML and pySigma accepted \\
+Analysis \texttt{ELIGIBLE} & 324 (27.16\%) & 12 (52.17\%) & Passed source and feature checks \\
+Analysis \texttt{UNSUPPORTED} & 869 (72.84\%) & 11 (47.83\%) & Blocked before mapping \\
+Mapping \texttt{MAPPED} & 318 (26.66\%) & 11 (47.83\%) & IR ready for generation \\
+Mapping \texttt{FAILED} & 6 (0.50\%) & 1 (4.35\%) & Unsupported wildcard \\
+\midrule
+Conversion \texttt{SUCCESS} & 237 (19.87\%) & 11 (47.83\%) & Written to XML \\
+Conversion \texttt{UNSUPPORTED} & 81 (6.79\%) & 0 (0\%) & Refused by generator policy \\
+Conversion \texttt{FAILED} & 0 (0\%) & 0 (0\%) & No conversion failures \\
+Conversion \texttt{SKIPPED} & 875 (73.34\%) & 12 (52.17\%) & Analysis refusals and mapping failures \\
+\midrule
+Output \texttt{<rule>} elements & 265 & 12 & One or more per successful source rule \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The most frequent reason for refusal was a list of field maps in a selection (Table~\ref{tab:reasons}). Of the 659 rules with this feature, 334 had no other analysis issue. The remaining 325 also failed at least one other check. Figure~\ref{fig:reasons} shows why adding the counts would overstate the number of affected rules.
+
+\begin{table}[ht]
+\centering
+\caption{Nonzero reason counts from the offline runs. A rule may contribute to multiple rows.}
+\label{tab:reasons}
+\small
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Stage & Reason code & Corpus & Curated \\
+\midrule
+Analysis & \texttt{LIST\_OF\_MAPS\_UNSUPPORTED} & 659 & 6 \\
+Analysis & \texttt{CONDITION\_UNSUPPORTED} & 331 & 3 \\
+Analysis & \texttt{FIELD\_UNSUPPORTED} & 206 & 4 \\
+Analysis & \texttt{MODIFIER\_UNSUPPORTED} & 126 & 4 \\
+Generation & \texttt{DUPLICATE\_FIELD\_UNSUPPORTED} & 71 & 0 \\
+Generation & \texttt{NOT\_MULTI\_FIELD\_UNSUPPORTED} & 10 & 0 \\
+Mapping & \texttt{WILDCARD\_UNSUPPORTED} & 6 & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\input{figures/refusal-counts}
+\caption{Reasons for refusal in the corpus. A rule can have more than one reason.}
+\label{fig:reasons}
+\end{figure}
+
+\subsection{Automated tests and reproducibility}
+\label{sec:reproducibility}
+On 18 December 2026, all 149 tests passed. The suite includes two tests for changes to the log source and two for YAML reuse. The latter check that unchanged text is decoded once and that changed text is read afresh.
+
+The local matcher tests cover case, missing fields, doubled backslashes, conjunction, alternatives and negation. They use synthetic events and Python \texttt{re}. An earlier \texttt{wazuh-logtest} trial decoded the input as generic JSON. It never reached parent rule \texttt{61603}.
+
+Profiling showed that the original pipeline parsed each YAML file three times. The revised pipeline parses unchanged files once. Table~\ref{tab:reproducibility} compares five runs of each version on the same host. Each run started a new CLI process. The order of the two versions alternated between pairs. The baseline included the log-source check.
+
+The median wall time fell by 53.1\%. This measurement includes startup and file writes. The JSON field \texttt{elapsed\_ms} measures the pipeline before the CLI writes the outputs. Both measurements depend on the host and workload.
+
+\begin{table}[htbp]
+\centering
+\caption{Tests and full-corpus conversion times on CPython 3.14.4.}
+\label{tab:reproducibility}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Check & Result \\
+\midrule
+Default test group & 148 passed \\
+Full-corpus test group & 1 passed (pytest marker \texttt{slow}) \\
+Median wall time & 4.456\,s before and 2.088\,s after the changes \\
+Median \texttt{elapsed\_ms} & 4,351\,ms before and 1,964\,ms after the changes \\
+XML comparison & Identical bytes across all ten runs \\
+JSON comparison & The records and summary matched. Only \texttt{generated\_at\_utc} and \texttt{elapsed\_ms} changed. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\noindent Corpus XML SHA-256 \path{c1bc993f912b5a6c9d003c5937ab090dafe36fb25fc23a0eb3a8f69e061892d4}.
+
+\section{Telegram Notification}
+\label{sec:telegram}
+The automated tests replace Telegram's HTTP endpoint with a test double. They check the timeout, message text and counts. They also cover missing credentials, authentication errors, connection failures and an HTTP 200 response with \texttt{ok=false}. The error output omits the token and chat ID.
+
+A failed notification leaves the JSON file in place. The tests confirm that the exit code stays at 0 or 3. When the CLI refuses to overwrite an existing file, it returns 1 without attempting a send.
+
+Figure~\ref{fig:telegram} shows a separate live notification from 17 November 2026 at 22:32 (UTC+7). The archived report records one successful conversion in 34\,ms. This was a conversion summary. The manager alerts came from a later experiment.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.42\textwidth]{figures/telegram-message.jpg}
+\caption{Telegram summary for one successful conversion on 17 November 2026.}
+\label{fig:telegram}
+\end{figure}
+
+\section{Laboratory Experiment}
+\label{sec:lab}
+
+The laboratory trial took place on 19 November 2026. The manager recorded times in UTC. Figures~\ref{fig:topology} and~\ref{fig:parent-rule} show the network and parent rule. Figure~\ref{fig:dashboard} shows the seven alerts.
+
+Table~\ref{tab:codes} distinguishes file loading, negative actions and positive tests. Shadowing occurs when another rule matches the event and hides the expected alert.
+
+\begin{table}[ht]
+\centering
+\caption{Outcome codes for the laboratory experiment.}
+\label{tab:codes}
+\small
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xr@{}}
+\toprule
+Code & Meaning & Count \\
+\midrule
+\texttt{LOAD\_FAIL} & Manager rejected the selected XML file. & 0 of 1 file \\
+\texttt{FALSE\_POSITIVE} & A scripted negative action produced an alert in the custom range. & 0 of 2 actions \\
+\texttt{SHADOWED} & Another rule matched the event and hid the rule under test. & 0 of 7 IDs \\
+\texttt{DETECT\_MISS} & An expected positive action failed to produce the target alert. & 0 of 7 IDs \\
+\texttt{DETECT\_OK} & The rule under test produced the expected alert. & 7 of 7 IDs \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Select.}
+The selector took seven IDs from the curated XML. All seven had \texttt{SUCCESS} and \texttt{xml\_valid=true}. IDs 100007 and 100008 came from the same Sigma file. The seven rules therefore represent six source files.
+
+The offline recheck reproduced the deployed XML byte for byte. Its SHA-256 was \path{35f7dea99f732116145e423d6eb6af9836896df053f692147797cee3d12cfe1f}.
+
+\textbf{Load.}
+The operator backed up the local rules file and removed the old entries for 100001 and 100011. A level-0 placeholder with ID 199000 kept the file nonempty. The selected XML went to \path{/var/ossec/etc/rules/sigma2wazuh_phase9.xml} with owner and group \texttt{wazuh:wazuh} and mode \texttt{660}. The command \texttt{wazuh-analysisd -t} returned 0. The manager restarted without new error or critical entries in the log.
+
+\textbf{Simulate.}
+The positive tests launched renamed copies of benign programs or printed text that the rules looked for. These launches produced Sysmon Event ID 1. The two negative actions were a normal Notepad launch and a command that printed a short string.
+
+\textbf{Evaluate.}
+The operator compared each expected rule ID with the manager alerts. Table~\ref{tab:lab} gives the timestamp, level and field test for each match.
+
+\begin{table}[ht]
+\centering
+\caption{Seven laboratory alerts on 19 November 2026 (UTC). Each identifier was coded \texttt{DETECT\_OK}.}
+\label{tab:lab}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}ll l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{5.5cm}@{}}
+\toprule
+ID & Level & UTC time & Tested indicator & Translation exercised \\
+\midrule
+100011 & 12 & 09:49:59.991 & \texttt{wpbbin.exe} & Exact \texttt{Image} with escaped path \\
+100000 & 8 & 09:50:16.001 & Device Credential Deployment filename & \texttt{endswith} on \texttt{Image} \\
+100002 & 8 & 09:50:36.767 & \texttt{UtilityFunctions.ps1} & \texttt{contains} with alternatives on \texttt{CommandLine} \\
+100004 & 12 & 09:50:50.376 & Volume-snapshot markers & \texttt{contains|all} on \texttt{CommandLine}, PCRE2 lookaheads \\
+100006 & 12 & 09:51:00.460 & \texttt{splwow64.exe} & AND of \texttt{Image} and \texttt{CommandLine} \\
+100008 & 15 & 09:51:10.166 & \texttt{DumpStack.log} in arguments & \texttt{1 of} branch on \texttt{CommandLine} \\
+100007 & 15 & 09:51:28.669 & \texttt{DumpStack.log} as image & \texttt{1 of} branch on \texttt{Image} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Rule \texttt{100004} required two strings in the command line. The generator expressed \texttt{contains|all} as two positive lookaheads. The manager raised the expected alert at 09:50:50.376 UTC. This confirms that Wazuh accepted the pattern for that event. The test printed the strings without changing the registry.
+
+Neither negative action produced a custom alert in the range 100000--100011. The short command triggered stock rule 92004. Its console host triggered 92032. The negative-test excerpt also includes two earlier positive alerts. Their timestamps and process paths link them to the renamed programs.
+
+The level-0 parent leaves no alert of its own. With event archiving disabled, the alert log alone cannot confirm that the manager received the ordinary Notepad launch.
+
+Listing~\ref{lst:alert} shows five fields from the first alert. In JSON, each stored backslash pair appears as four backslashes. The command line also contains escaped quotation marks.
+
+\begin{figure}[ht]
+\centering
+\input{figures/lab-topology}
+\caption{Manual XML deployment and the Sysmon event path.}
+\label{fig:topology}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\textwidth,trim=0 0 0 360bp,clip]{figures/sysmon-parent-rule.png}
+\caption{Stock rule \texttt{61603} on the laboratory manager. The excerpt shows the Event ID test, level 0, and \texttt{no\_full\_log}.}
+\label{fig:parent-rule}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{figures/dashboard-table.jpg}
+\caption{Seven alerts in the Wazuh dashboard, filtered by \texttt{1000*}. The browser shows UTC+7. Table~\ref{tab:lab} uses UTC.}
+\label{fig:dashboard}
+\end{figure}
+
+\begin{listing}[ht]
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+{
+  "rule.id": "100011",
+  "rule.level": 12,
+  "agent.name": "windows11-lab",
+  "data.win.eventdata.image":
+    "C:\\\\Windows\\\\System32\\\\wpbbin.exe",
+  "data.win.eventdata.commandLine":
+    "\\\"C:\\\\Windows\\\\System32\\\\wpbbin.exe\\\""
+}
+\end{Verbatim}
+\caption{Five fields from alert \texttt{100011}, shown with flattened JSON keys.}
+\label{lst:alert}
+\end{listing}
+
+\section{Strengths}
+The XML links each generated rule to its source through the Sigma ID and hash. The stage reports explain why other rules were omitted. Recreating the laboratory XML from the current tool also connects the offline checks to the exact rules used in November.
+
+\section{Limitations}
+The seven selected rules covered specific translation patterns. The trial used two negative actions. That sample is too small to estimate a false-positive rate for everyday workstation activity.
+
+Other rules can hide a custom alert. The decoder can also trim trailing whitespace from a command line. A pattern that requires this whitespace may miss the event. The November notes say the operator left the XML on the manager for a demonstration. The December recheck ran offline and did not inspect the manager.

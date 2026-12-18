@@ -206,3 +206,34 @@ def test_curated_analyze_smoke() -> None:
     # Ít nhất một rule curated ngoài allowlist (windash / field / condition).
     assert report["summary"]["unsupported"] >= 1
     assert report["summary"]["eligible"] >= 1
+
+
+def test_unchanged_rule_decoded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = FIXTURES / "eligible_endswith.yml"
+    original = yaml.SafeLoader.construct_document
+    decoded = []
+
+    def track_document(loader, node):
+        decoded.append(node)
+        return original(loader, node)
+
+    monkeypatch.setattr(yaml.SafeLoader, "construct_document", track_document)
+    record = analyze_batch(path)["records"][0]
+    assert record["features"]["fields"] == ["Image"]
+    assert len(decoded) == 1
+
+
+def test_analysis_refreshes_changed_detection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = FIXTURES / "eligible_endswith.yml"
+    text = path.read_text(encoding="utf-8")
+    changed = tmp_path / "updated.yml"
+    changed.write_text(text.replace("Image|endswith", "Other|endswith"), encoding="utf-8")
+    monkeypatch.setattr(
+        "sigma2wazuh.support_analyzer.resolve_rule_file", lambda *a, **kw: changed
+    )
+    record = analyze_batch(path, source_commit="test")["records"][0]
+    assert record["support_status"] == "UNSUPPORTED"
+    assert record["features"]["fields"] == ["Other"]
+    assert record["unsupported_features"][0]["code"] == "FIELD_UNSUPPORTED"

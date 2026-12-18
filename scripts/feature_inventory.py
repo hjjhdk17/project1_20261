@@ -289,52 +289,22 @@ def parser_features(rule: Any) -> dict[str, Any]:
     return parsed
 
 
-def _counter_dict(counter: Counter[str]) -> dict[str, int]:
-    return dict(sorted(counter.items()))
+def _sorted_counts(features: dict[str, Any]) -> dict[str, Any]:
+    """Sort frequency tables while preserving the other feature values."""
+    return {
+        key: dict(sorted(value.items())) if isinstance(value, Counter) else value
+        for key, value in features.items()
+    }
 
 
 def extract_features(document: dict[str, Any] | None, rule: Any) -> dict[str, Any]:
     """Return JSON-ready syntactic and parser features for one file."""
-    syntactic = syntactic_features(document)
-    parsed = parser_features(rule) if rule is not None else None
-    return {
-        "selection_names": syntactic["selection_names"],
-        "selection_count": len(syntactic["selection_names"]),
-        "selection_shapes": _counter_dict(syntactic["selection_shapes"]),
-        "field_keys": _counter_dict(syntactic["field_keys"]),
-        "fields": _counter_dict(syntactic["fields"]),
-        "modifier_chains": _counter_dict(syntactic["modifier_chains"]),
-        "modifier_tokens": _counter_dict(syntactic["modifier_tokens"]),
-        "multi_field_selections": syntactic["multi_field_selections"],
-        "keyword_modifier_keys": syntactic["keyword_modifier_keys"],
-        "keyword_selections": syntactic["keyword_selections"],
-        "list_value_fields": syntactic["list_value_fields"],
-        "multi_value_fields": syntactic["multi_value_fields"],
-        "dict_values": syntactic["dict_values"],
-        "wildcard_character_values": syntactic["wildcard_character_values"],
-        "unqualified_wildcard_values": syntactic["unqualified_wildcard_values"],
-        "non_string_values": syntactic["non_string_values"],
-        "condition_count": syntactic["condition_count"],
-        "condition_text": syntactic["condition_text"],
-        "condition_flags": syntactic["condition_flags"],
-        "condition_malformed": syntactic["condition_malformed"],
-        "has_timeframe": syntactic["has_timeframe"],
-        "has_related": syntactic["has_related"],
-        "parser": None
-        if parsed is None
-        else {
-            "modifier_classes": _counter_dict(parsed["modifier_classes"]),
-            "detection_linking": _counter_dict(parsed["detection_linking"]),
-            "condition_nodes": _counter_dict(parsed["condition_nodes"]),
-            "keyword_items": parsed["keyword_items"],
-            "negated_items": parsed["negated_items"],
-            "and_linked_value_items": parsed["and_linked_value_items"],
-            "wildcard_strings": parsed["wildcard_strings"],
-            "placeholder_strings": parsed["placeholder_strings"],
-            "unexpected_items": parsed["unexpected_items"],
-            "parser_condition_error": parsed["parser_condition_error"],
-        },
-    }
+    features = syntactic_features(document)
+    # Internal traversal counters are not part of the inventory schema.
+    del features["non_string_field_keys"], features["nested_or_mapping_values"]
+    features["selection_count"] = len(features["selection_names"])
+    features["parser"] = _sorted_counts(parser_features(rule)) if rule is not None else None
+    return _sorted_counts(features)
 
 
 def _label(value: Any) -> str:
@@ -403,18 +373,7 @@ def summarize_features(records: list[dict[str, Any]]) -> dict[str, Any]:
     statuses: dict[str, int] = Counter()
     levels: dict[str, int] = Counter()
 
-    rules_with_multiple_selections = 0
-    rules_with_multi_field = 0
-    rules_with_multi_value = 0
-    rules_with_keyword = 0
-    rules_with_list_of_maps = 0
-    rules_with_timeframe = 0
-    rules_with_related = 0
-    rules_with_unqualified_wildcard = 0
-    rules_with_parser_wildcard = 0
-    rules_with_placeholder = 0
-    rules_with_negation = 0
-    rules_with_and_linked_values = 0
+    counts: Counter[str] = Counter()
     unknown_modifier_tokens: dict[str, dict[str, Any]] = {}
 
     known_modifiers: set[str] = set()
@@ -438,22 +397,16 @@ def summarize_features(records: list[dict[str, Any]]) -> dict[str, Any]:
         statuses[str(record.get("status"))] += 1
         levels[str(record.get("level"))] += 1
 
-        if features["selection_count"] > 1:
-            rules_with_multiple_selections += 1
-        if features["multi_field_selections"]:
-            rules_with_multi_field += 1
-        if features["multi_value_fields"]:
-            rules_with_multi_value += 1
-        if features["keyword_selections"] or features["keyword_modifier_keys"]:
-            rules_with_keyword += 1
-        if features["selection_shapes"].get("list_of_maps"):
-            rules_with_list_of_maps += 1
-        if features["has_timeframe"]:
-            rules_with_timeframe += 1
-        if features["has_related"]:
-            rules_with_related += 1
-        if features["unqualified_wildcard_values"]:
-            rules_with_unqualified_wildcard += 1
+        counts["multiple_named_selections"] += features["selection_count"] > 1
+        counts["multi_field_selection"] += bool(features["multi_field_selections"])
+        counts["multi_value_field"] += bool(features["multi_value_fields"])
+        counts["keyword_detection"] += bool(
+            features["keyword_selections"] or features["keyword_modifier_keys"]
+        )
+        counts["list_of_maps"] += bool(features["selection_shapes"].get("list_of_maps"))
+        counts["timeframe"] += bool(features["has_timeframe"])
+        counts["related"] += bool(features["has_related"])
+        counts["unqualified_wildcard"] += bool(features["unqualified_wildcard_values"])
 
         for name, count in features["fields"].items():
             _add_count(fields, name, count, record)
@@ -470,14 +423,10 @@ def summarize_features(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     for record in parser_records:
         parser = record["features"]["parser"] or {}
-        if parser.get("wildcard_strings"):
-            rules_with_parser_wildcard += 1
-        if parser.get("placeholder_strings"):
-            rules_with_placeholder += 1
-        if parser.get("negated_items"):
-            rules_with_negation += 1
-        if parser.get("and_linked_value_items"):
-            rules_with_and_linked_values += 1
+        counts["parser_wildcard"] += bool(parser.get("wildcard_strings"))
+        counts["placeholder"] += bool(parser.get("placeholder_strings"))
+        counts["parser_negation"] += bool(parser.get("negated_items"))
+        counts["parser_all_modifier"] += bool(parser.get("and_linked_value_items"))
         for name, count in parser.get("modifier_classes", {}).items():
             _add_count(classes, name, count, record)
         for name in parser.get("condition_nodes", {}):
@@ -489,7 +438,7 @@ def summarize_features(records: list[dict[str, Any]]) -> dict[str, Any]:
         "fields": fields,
         "condition_flags": flags,
         "selection_shapes": shapes,
-        "detection_keys": {"timeframe": {"rule_count": rules_with_timeframe}},
+        "detection_keys": {"timeframe": {"rule_count": counts["timeframe"]}},
     }
     not_observed = []
     for label, (bucket_name, key) in OBSERVED_CHECKLIST.items():
@@ -519,18 +468,18 @@ def summarize_features(records: list[dict[str, Any]]) -> dict[str, Any]:
         "logsource_category": dict(sorted(categories.items())),
         "logsource_service": dict(sorted(services.items())),
         "logsource_combinations": logsource_pairs,
-        "rules_with_multiple_named_selections": rules_with_multiple_selections,
-        "rules_with_multi_field_selection": rules_with_multi_field,
-        "rules_with_multi_value_field": rules_with_multi_value,
-        "rules_with_keyword_detection": rules_with_keyword,
-        "rules_with_list_of_maps": rules_with_list_of_maps,
-        "rules_with_timeframe": rules_with_timeframe,
-        "rules_with_related": rules_with_related,
-        "rules_with_unqualified_wildcard": rules_with_unqualified_wildcard,
-        "rules_with_parser_wildcard": rules_with_parser_wildcard,
-        "rules_with_placeholder": rules_with_placeholder,
-        "rules_with_parser_negation": rules_with_negation,
-        "rules_with_parser_all_modifier": rules_with_and_linked_values,
+        "rules_with_multiple_named_selections": counts["multiple_named_selections"],
+        "rules_with_multi_field_selection": counts["multi_field_selection"],
+        "rules_with_multi_value_field": counts["multi_value_field"],
+        "rules_with_keyword_detection": counts["keyword_detection"],
+        "rules_with_list_of_maps": counts["list_of_maps"],
+        "rules_with_timeframe": counts["timeframe"],
+        "rules_with_related": counts["related"],
+        "rules_with_unqualified_wildcard": counts["unqualified_wildcard"],
+        "rules_with_parser_wildcard": counts["parser_wildcard"],
+        "rules_with_placeholder": counts["placeholder"],
+        "rules_with_parser_negation": counts["parser_negation"],
+        "rules_with_parser_all_modifier": counts["parser_all_modifier"],
         "fields": _sorted_bucket(fields),
         "modifier_chains": _sorted_bucket(chains),
         "modifier_tokens": _sorted_bucket(tokens),

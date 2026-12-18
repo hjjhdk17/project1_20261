@@ -1,0 +1,46 @@
+\begin{tikzpicture}[
+  font=\scriptsize,
+  host/.style={
+    draw=black!70,
+    rounded corners=2pt,
+    align=center,
+    inner sep=4pt,
+    minimum width=46mm,
+    minimum height=16mm,
+    fill=white
+  },
+  flow/.style={-{Stealth[length=2.2mm]}, semithick, draw=black!75},
+  tag/.style={font=\tiny, inner sep=1.5pt, align=center, fill=blue!4}
+]
+  \node[
+    draw=black!30,
+    rounded corners=3pt,
+    fill=blue!4,
+    minimum width=15.2cm,
+    minimum height=6.6cm
+  ] (net) {};
+  \node[anchor=north west, font=\scriptsize, inner sep=0pt]
+    at ($(net.north west)+(2.6mm,-2.2mm)$)
+    {Host-only network \texttt{192.168.56.0/24}};
+
+  \node[host] (dev) at (-3.85, 0.85)
+    {Development host\\[1pt]
+     \texttt{192.168.56.1}\\[1pt]
+     runs \texttt{sigma2wazuh}};
+  \node[host] (mgr) at (3.85, 0.85)
+    {Wazuh laboratory server\\[1pt]
+     \texttt{wazuh-server}\\
+     \texttt{192.168.56.40}};
+  \node[host] (win) at (3.85, -1.55)
+    {Windows agent 002\\[1pt]
+     \texttt{windows11-lab} / \texttt{VM\_01}\\
+     \texttt{192.168.56.20}};
+
+  \draw[flow] (dev.east) --
+    node[tag, above=1.5mm] {copy XML}
+    (mgr.west);
+  \draw[flow] (win.north) --
+    node[tag, left=1.6mm, align=center]
+      {Sysmon Event ID 1\\ \texttt{windows\_eventchannel}}
+    (mgr.south);
+\end{tikzpicture}

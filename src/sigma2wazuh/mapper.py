@@ -7,6 +7,7 @@ Không đọc lại file rule — dùng ``detection`` đã gắn trên record.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -18,6 +19,7 @@ from sigma2wazuh.support_analyzer import analyze_batch, match_mvp_condition
 
 # Modifier Sigma → op trong IR.
 _MODIFIER_TO_OP = {
+    "": "eq",
     "endswith": "endswith",
     "startswith": "startswith",
     "contains": "contains",
@@ -37,12 +39,6 @@ def load_field_mapping(path: Path) -> dict[str, str]:
             raise ValueError(f"Missing wazuh_field for {sigma_name!r} in {path}")
         out[str(sigma_name)] = str(spec["wazuh_field"])
     return out
-
-
-def _as_value_list(raw: object) -> list[Any]:
-    if isinstance(raw, list):
-        return list(raw)
-    return [raw]
 
 
 def _diag(code: str, message: str) -> dict[str, str]:
@@ -91,25 +87,20 @@ def _make_pred(
                 f"No wazuh_field mapping for Sigma field {sigma_field!r}",
             )
         ]
-    # null / list rỗng / kiểu lạ → Phase 5 sẽ sinh rule sai (eq null, regex rỗng).
+
+    def invalid_value() -> tuple[None, list[dict[str, str]]]:
+        return None, [_diag(
+            "VALUE_UNSUPPORTED",
+            f"Empty or non-str/int values for field {sigma_field!r}: {values!r}",
+        )]
+
     if not values or any(type(v) not in (str, int) for v in values):
-        return None, [
-            _diag(
-                "VALUE_UNSUPPORTED",
-                f"Empty or non-str/int values for field {sigma_field!r}: {values!r}",
-            )
-        ]
-    decoded, wild_err = _decode_sigma_values(values, sigma_field)
-    if wild_err or decoded is None:
-        return None, wild_err
-    # Chuỗi rỗng sau decode → regex flag-only; MVP không match field rỗng (D-19).
-    if any(isinstance(v, str) and v == "" for v in decoded):
-        return None, [
-            _diag(
-                "VALUE_UNSUPPORTED",
-                f"Empty or non-str/int values for field {sigma_field!r}: {values!r}",
-            )
-        ]
+        return invalid_value()
+    decoded, errors = _decode_sigma_values(values, sigma_field)
+    if decoded is None:
+        return None, errors
+    if "" in decoded:
+        return invalid_value()
     return {
         "type": "pred",
         "sigma_field": sigma_field,
@@ -126,38 +117,26 @@ def _field_key_to_node(
     field_map: dict[str, str],
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """Một khóa selection (field hoặc field|mod) → node pred / or."""
-    if "|" in field_key:
-        sigma_field, mod = field_key.split("|", 1)
-    else:
-        sigma_field, mod = field_key, ""
+    sigma_field, _, mod = field_key.partition("|")
+    op = _MODIFIER_TO_OP.get(mod)
+    if op is None:
+        return None, [_diag(
+            "MODIFIER_UNSUPPORTED",
+            f"Unknown or unsupported modifier {mod!r} on field {sigma_field!r}",
+        )]
 
-    values = _as_value_list(raw)
-    if mod == "contains|all":
-        return _make_pred(sigma_field, "contains_all", values, field_map)
+    values = raw if isinstance(raw, list) else [raw]
+    if op == "contains_all" or len(values) <= 1:
+        return _make_pred(sigma_field, op, values, field_map)
 
-    if mod:
-        op = _MODIFIER_TO_OP.get(mod)
-        if op is None:
-            return None, [
-                _diag(
-                    "MODIFIER_UNSUPPORTED",
-                    f"Unknown or unsupported modifier {mod!r} on field {sigma_field!r}",
-                )
-            ]
-    else:
-        op = "eq"
-    # List value (không phải contains|all) = OR các pred đơn.
-    if len(values) > 1:
-        children: list[dict[str, Any]] = []
-        diags: list[dict[str, str]] = []
-        for value in values:
-            node, err = _make_pred(sigma_field, op, [value], field_map)
-            if err:
-                return None, err
-            assert node is not None
-            children.append(node)
-        return {"type": "or", "children": children}, diags
-    return _make_pred(sigma_field, op, values, field_map)
+    # Các giá trị khác trong cùng một field nối bằng OR.
+    children = []
+    for value in values:
+        node, errors = _make_pred(sigma_field, op, [value], field_map)
+        if errors:
+            return None, errors
+        children.append(node)
+    return {"type": "or", "children": children}, []
 
 
 def build_selection_node(
@@ -189,14 +168,9 @@ def build_condition_tree(match: dict[str, Any]) -> dict[str, Any]:
     kind = match["kind"]
     if kind == "single":
         return {"type": "ref", "selection": match["name"]}
-    if kind == "all_of":
+    if kind in ("all_of", "one_of"):
         return {
-            "type": "and",
-            "children": [{"type": "ref", "selection": n} for n in match["names"]],
-        }
-    if kind == "one_of":
-        return {
-            "type": "or",
+            "type": "and" if kind == "all_of" else "or",
             "children": [{"type": "ref", "selection": n} for n in match["names"]],
         }
     if kind == "and_not":
@@ -273,52 +247,27 @@ def map_record(
     record: dict[str, Any], field_map: dict[str, str]
 ) -> dict[str, Any]:
     """Gắn map_status / ir / map_diagnostics lên một record analyze."""
-    item = dict(record)
-    support = item.get("support_status")
+    support = record.get("support_status")
+    detection = record.get("detection")
+    ir = None
+    diagnostics = []
+    if support in (None, "FAILED"):
+        status = "SKIPPED_FAILED"
+    elif support == "UNSUPPORTED":
+        status = "SKIPPED_UNSUPPORTED"
+    elif support != "ELIGIBLE":
+        status = "FAILED"
+        diagnostics = [_diag("SELECTION_BUILD_ERROR", f"Unexpected support_status: {support!r}")]
+    elif not isinstance(detection, dict):
+        status = "FAILED"
+        diagnostics = [_diag(
+            "DETECTION_MISSING", "ELIGIBLE record has no detection dict from analyze_batch."
+        )]
+    else:
+        ir, diagnostics = _build_ir(record, detection, field_map)
+        status = "MAPPED" if ir is not None else "FAILED"
 
-    if support is None or support == "FAILED":
-        item["map_status"] = "SKIPPED_FAILED"
-        item["ir"] = None
-        item["map_diagnostics"] = []
-        return item
-
-    if support == "UNSUPPORTED":
-        item["map_status"] = "SKIPPED_UNSUPPORTED"
-        item["ir"] = None
-        item["map_diagnostics"] = []
-        return item
-
-    if support != "ELIGIBLE":
-        item["map_status"] = "FAILED"
-        item["ir"] = None
-        item["map_diagnostics"] = [
-            _diag("SELECTION_BUILD_ERROR", f"Unexpected support_status: {support!r}")
-        ]
-        return item
-
-    detection = item.get("detection")
-    if not isinstance(detection, dict):
-        item["map_status"] = "FAILED"
-        item["ir"] = None
-        item["map_diagnostics"] = [
-            _diag(
-                "DETECTION_MISSING",
-                "ELIGIBLE record has no detection dict from analyze_batch.",
-            )
-        ]
-        return item
-
-    ir, diags = _build_ir(item, detection, field_map)
-    if diags or ir is None:
-        item["map_status"] = "FAILED"
-        item["ir"] = None
-        item["map_diagnostics"] = diags
-        return item
-
-    item["map_status"] = "MAPPED"
-    item["ir"] = ir
-    item["map_diagnostics"] = []
-    return item
+    return {**record, "map_status": status, "ir": ir, "map_diagnostics": diagnostics}
 
 
 def map_batch(
@@ -340,13 +289,7 @@ def map_batch(
 
     records = [map_record(r, field_map) for r in analyzed["records"]]
 
-    mapped = sum(1 for r in records if r["map_status"] == "MAPPED")
-    skipped_unsupported = sum(
-        1 for r in records if r["map_status"] == "SKIPPED_UNSUPPORTED"
-    )
-    skipped_failed = sum(1 for r in records if r["map_status"] == "SKIPPED_FAILED")
-    map_failed = sum(1 for r in records if r["map_status"] == "FAILED")
-
+    counts = Counter(record["map_status"] for record in records)
     return {
         **report_meta(started),
         "input": analyzed["input"],
@@ -354,10 +297,10 @@ def map_batch(
         "records": records,
         "summary": {
             "total": len(records),
-            "mapped": mapped,
-            "skipped_unsupported": skipped_unsupported,
-            "skipped_failed": skipped_failed,
-            "map_failed": map_failed,
+            "mapped": counts["MAPPED"],
+            "skipped_unsupported": counts["SKIPPED_UNSUPPORTED"],
+            "skipped_failed": counts["SKIPPED_FAILED"],
+            "map_failed": counts["FAILED"],
             "reasons": reason_histogram(records),
         },
     }

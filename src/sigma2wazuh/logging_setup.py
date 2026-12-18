@@ -18,11 +18,7 @@ def resolve_level(
     default: str = DEFAULT_LEVEL_NAME,
 ) -> int:
     """Ưu tiên level: default < config < CLI ``--log-level``."""
-    chosen = default
-    if config_level:
-        chosen = config_level
-    if cli_level:
-        chosen = cli_level
+    chosen = cli_level or config_level or default
     numeric = getattr(logging, str(chosen).upper(), None)
     if not isinstance(numeric, int):
         raise ValueError(f"Invalid logging level name: {chosen!r}")
@@ -41,13 +37,7 @@ def setup_logging(
     """
     logger = logging.getLogger(LOGGER_NAME)
 
-    if isinstance(level, int):
-        numeric = level
-    elif level is None:
-        numeric = resolve_level(cli_level=None, config_level=None)
-    else:
-        numeric = resolve_level(cli_level=str(level), config_level=None)
-
+    numeric = level if isinstance(level, int) else resolve_level(cli_level=level, config_level=None)
     logger.setLevel(numeric)
 
     app_handlers = [

@@ -1,8 +1,7 @@
 """Phase 3: phân loại rule ELIGIBLE / UNSUPPORTED / FAILED.
 
-Reuse parse_batch từ Phase 2. Không map field, không sinh Wazuh XML.
-Phase 4 tái dùng match_mvp_condition / resolve_rule_file và đọc ``detection``
-đã gắn sẵn trên record (không đọc lại file trong mapper).
+Dùng lại detection từ parser khi nội dung không đổi. Mapper đọc detection
+trên record và dùng chung match_mvp_condition với bước phân tích.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from typing import Any, Sequence
 
 import yaml
 
-from sigma2wazuh.parsing import parse_batch, reason_histogram, report_meta
+from sigma2wazuh.parsing import parse_batch, reason_histogram, report_meta, sha256_text
 
 # Allowlist MVP (SRS §8). Exact match (không có |) luôn được phép.
 ALLOWED_FIELDS = frozenset(
@@ -26,8 +25,7 @@ ALLOWED_MODIFIERS = frozenset(
 
 # Condition shapes đã công bố (chuỗi đã normalize whitespace).
 _RE_SINGLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_RE_ALL_OF = re.compile(r"^all of ([A-Za-z_][A-Za-z0-9_]*)\*$")
-_RE_ONE_OF = re.compile(r"^1 of ([A-Za-z_][A-Za-z0-9_]*)\*$")
+_RE_OF = re.compile(r"^(all|1) of ([A-Za-z_][A-Za-z0-9_]*)\*$")
 _RE_AND_NOT = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*) and not ([A-Za-z_][A-Za-z0-9_]*)$"
 )
@@ -48,15 +46,7 @@ def extract_features(detection: object) -> dict[str, Any]:
     empty_selection = False
 
     if not isinstance(detection, dict):
-        return {
-            "fields": [],
-            "modifiers": [],
-            "selection_names": [],
-            "condition": None,
-            "keyword_search": False,
-            "list_of_maps": False,
-            "empty_selection": False,
-        }
+        detection = {}
 
     for key, value in detection.items():
         if key == "condition":
@@ -65,38 +55,22 @@ def extract_features(detection: object) -> dict[str, Any]:
             continue
 
         selection_names.append(key)
-        # Phân loại shape selection trước khi flatten field.
-        if isinstance(value, list):
-            if not value:
-                empty_selection = True  # selection: []
-            if any(isinstance(b, dict) for b in value):
-                list_of_maps = True  # OR ngầm — không hỗ trợ (giống condition `or`)
-            if any(not isinstance(b, dict) for b in value):
-                keyword_search = True  # list string / scalar
-            blocks = value
-        elif isinstance(value, dict):
-            if not value:
-                empty_selection = True  # selection: {}
-            blocks = [value]
-        elif value is None:
-            empty_selection = True  # selection: null
-            blocks = []
-        else:
-            keyword_search = True  # keyword search dạng scalar
-            blocks = []
-
+        if value is None or (isinstance(value, (dict, list)) and not value):
+            empty_selection = True
+            continue
+        blocks = value if isinstance(value, list) else [value]
         for block in blocks:
             if not isinstance(block, dict):
+                keyword_search = True
                 continue
+            if isinstance(value, list):
+                list_of_maps = True
             for field_key in block:
-                if not isinstance(field_key, str):
-                    continue
-                if "|" in field_key:
-                    name, mod = field_key.split("|", 1)
+                if isinstance(field_key, str):
+                    name, separator, mod = field_key.partition("|")
                     fields.add(name)
-                    modifiers.add(mod)
-                else:
-                    fields.add(field_key)
+                    if separator:
+                        modifiers.add(mod)
 
     return {
         "fields": sorted(fields),
@@ -127,21 +101,14 @@ def match_mvp_condition(
             return None
         return {"kind": "single", "name": condition}
 
-    match = _RE_ALL_OF.match(condition)
+    match = _RE_OF.match(condition)
     if match:
-        prefix = match.group(1)
+        quantifier, prefix = match.groups()
         matched = sorted(n for n in selection_names if n.startswith(prefix))
         if not matched:
             return None
-        return {"kind": "all_of", "prefix": prefix, "names": matched}
-
-    match = _RE_ONE_OF.match(condition)
-    if match:
-        prefix = match.group(1)
-        matched = sorted(n for n in selection_names if n.startswith(prefix))
-        if not matched:
-            return None
-        return {"kind": "one_of", "prefix": prefix, "names": matched}
+        kind = "all_of" if quantifier == "all" else "one_of"
+        return {"kind": kind, "prefix": prefix, "names": matched}
 
     match = _RE_AND_NOT.match(condition)
     if match:
@@ -153,67 +120,34 @@ def match_mvp_condition(
     return None
 
 
-def _condition_allowed(condition: str | None, selection_names: list[str]) -> bool:
-    """True nếu condition khớp một shape MVP (wrapper mỏng quanh match_mvp_condition)."""
-    return match_mvp_condition(condition, selection_names) is not None
-
-
 def classify(features: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
     """So features với allowlist. Trả ELIGIBLE|UNSUPPORTED (FAILED chỉ từ analyze_batch)."""
     unsupported: list[dict[str, str]] = []
 
+    def reject(code: str, message: str) -> None:
+        unsupported.append({"code": code, "message": message})
+
     if features.get("keyword_search"):
-        unsupported.append(
-            {
-                "code": "KEYWORD_SEARCH_UNSUPPORTED",
-                "message": "Keyword search (non-map selection values) is out of MVP scope.",
-            }
-        )
+        reject("KEYWORD_SEARCH_UNSUPPORTED",
+               "Keyword search (non-map selection values) is out of MVP scope.")
     if features.get("list_of_maps"):
-        unsupported.append(
-            {
-                "code": "LIST_OF_MAPS_UNSUPPORTED",
-                "message": "List-of-maps selection (implicit OR) is out of MVP scope.",
-            }
-        )
+        reject("LIST_OF_MAPS_UNSUPPORTED",
+               "List-of-maps selection (implicit OR) is out of MVP scope.")
     if features.get("empty_selection"):
-        unsupported.append(
-            {
-                "code": "EMPTY_SELECTION",
-                "message": "Empty selection map/list has no matchable fields.",
-            }
-        )
+        reject("EMPTY_SELECTION", "Empty selection map/list has no matchable fields.")
 
     for field in features["fields"]:
         if field not in ALLOWED_FIELDS:
-            unsupported.append(
-                {
-                    "code": "FIELD_UNSUPPORTED",
-                    "message": f"Field not in allowlist: {field}",
-                }
-            )
-
+            reject("FIELD_UNSUPPORTED", f"Field not in allowlist: {field}")
     for mod in features["modifiers"]:
         if mod not in ALLOWED_MODIFIERS:
-            unsupported.append(
-                {
-                    "code": "MODIFIER_UNSUPPORTED",
-                    "message": f"Modifier not in allowlist: {mod}",
-                }
-            )
+            reject("MODIFIER_UNSUPPORTED", f"Modifier not in allowlist: {mod}")
 
     condition = features["condition"]
-    if not _condition_allowed(condition, features["selection_names"]):
-        unsupported.append(
-            {
-                "code": "CONDITION_UNSUPPORTED",
-                "message": f"Condition shape not in allowlist: {condition!r}",
-            }
-        )
+    if match_mvp_condition(condition, features["selection_names"]) is None:
+        reject("CONDITION_UNSUPPORTED", f"Condition shape not in allowlist: {condition!r}")
 
-    if unsupported:
-        return "UNSUPPORTED", unsupported
-    return "ELIGIBLE", []
+    return ("UNSUPPORTED" if unsupported else "ELIGIBLE"), unsupported
 
 
 def resolve_rule_file(
@@ -254,88 +188,73 @@ def analyze_batch(
     """
     started = time.perf_counter()
     parsed = parse_batch(
-        input_path, path_base=path_base, source_commit=source_commit
+        input_path, path_base=path_base, source_commit=source_commit, _include_detection=True
     )
     raw_input = parsed["input"]
-    if isinstance(raw_input, str):
-        input_resolved = Path(raw_input)
-    elif raw_input:
-        input_resolved = Path(raw_input[0])
-    else:
-        input_resolved = Path(".")
+    if isinstance(raw_input, list):
+        raw_input = raw_input[0] if raw_input else "."
+    input_resolved = Path(raw_input)
+    records = parsed["records"]
 
-    records: list[dict[str, Any]] = []
-    eligible = unsupported = failed = 0
-
-    for record in parsed["records"]:
-        item = dict(record)
-        if item.get("parse_status") != "OK":
-            item["support_status"] = None
-            item["features"] = None
-            item["unsupported_features"] = []
-            item["detection"] = None
-            failed += 1
-            records.append(item)
+    for item in records:
+        detection = item.pop("detection", None)
+        item.update(support_status=None, features=None, unsupported_features=[], detection=None)
+        if item["parse_status"] != "OK":
             continue
 
-        path = resolve_rule_file(
-            item, path_base=path_base, input_path=input_resolved
-        )
+        path = resolve_rule_file(item, path_base=path_base, input_path=input_resolved)
         if path is None:
-            # Lỗi công cụ (không đọc lại được file) → FAILED, không tính UNSUPPORTED.
             item["support_status"] = "FAILED"
-            item["features"] = None
-            item["unsupported_features"] = [
-                {
-                    "code": "SOURCE_UNAVAILABLE",
-                    "message": "Cannot re-read rule file for feature extraction.",
-                }
-            ]
-            item["detection"] = None
-            failed += 1
-            records.append(item)
+            item["unsupported_features"] = [{
+                "code": "SOURCE_UNAVAILABLE",
+                "message": "Cannot re-read rule file for feature extraction.",
+            }]
             continue
-
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            # Giữ kiểm tra I/O của bước phân tích. Chỉ parse lại khi nội dung thay đổi.
+            text = path.read_text(encoding="utf-8")
+            if sha256_text(text) != item["sha256"]:
+                data = yaml.safe_load(text)
+                detection = data.get("detection") if isinstance(data, dict) else None
         except (OSError, yaml.YAMLError) as exc:
-            # Lỗi I/O/YAML lúc extract → FAILED (SRS: khác UNSUPPORTED).
             item["support_status"] = "FAILED"
-            item["features"] = None
-            item["unsupported_features"] = [
-                {
-                    "code": "FEATURE_EXTRACT_ERROR",
-                    "message": f"{type(exc).__name__}: {exc}",
-                }
-            ]
-            item["detection"] = None
-            failed += 1
-            records.append(item)
+            item["unsupported_features"] = [{
+                "code": "FEATURE_EXTRACT_ERROR",
+                "message": f"{type(exc).__name__}: {exc}",
+            }]
             continue
 
-        detection = data.get("detection") if isinstance(data, dict) else None
         features = extract_features(detection)
         status, reasons = classify(features)
+        logsource = item["metadata"]["logsource"] or {}
+        if (
+            logsource.get("product") != "windows"
+            or logsource.get("category") != "process_creation"
+        ):
+            status = "UNSUPPORTED"
+            reasons.append(
+                {
+                    "code": "LOGSOURCE_UNSUPPORTED",
+                    "message": "Only logsource product windows and category process_creation are supported.",
+                }
+            )
         item["support_status"] = status
         item["features"] = features
         item["unsupported_features"] = reasons
         item["detection"] = detection  # Phase 4 đọc từ đây
-        if status == "ELIGIBLE":
-            eligible += 1
-        else:
-            unsupported += 1
-        records.append(item)
 
+    eligible = sum(item["support_status"] == "ELIGIBLE" for item in records)
+    unsupported = sum(item["support_status"] == "UNSUPPORTED" for item in records)
     return {
         **report_meta(started),
         "input": parsed["input"],
         "records": records,
         "summary": {
             "total": len(records),
-            "parse_ok": sum(1 for r in records if r.get("parse_status") == "OK"),
+            "parse_ok": parsed["summary"]["ok"],
             "eligible": eligible,
             "unsupported": unsupported,
-            "failed": failed,
+            "failed": len(records) - eligible - unsupported,
             "reasons": reason_histogram(records),
         },
     }
