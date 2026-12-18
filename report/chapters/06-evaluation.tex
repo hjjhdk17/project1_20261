@@ -227,7 +227,15 @@ Listing~\ref{lst:alert} shows five fields from the first alert. In JSON, each st
 \section{Strengths}
 The XML links each generated rule to its source through the Sigma ID and hash. The stage reports explain why other rules were omitted. Recreating the laboratory XML from the current tool also connects the offline checks to the exact rules used in November.
 
+\clearpage
 \section{Limitations}
-The seven selected rules covered specific translation patterns. The trial used two negative actions. That sample is too small to estimate a false-positive rate for everyday workstation activity.
 
-Other rules can hide a custom alert. The decoder can also trim trailing whitespace from a command line. A pattern that requires this whitespace may miss the event. The November notes say the operator left the XML on the manager for a demonstration. The December recheck ran offline and did not inspect the manager.
+\textbf{Limited conversion coverage.} The converter supports only a restricted subset of Sigma rules for Windows process creation. Of the 1,193 source rules, 237 (19.87\%) were successfully converted. Unsupported selection structures, condition expressions, fields, and modifiers account for most refusals. This conservative approach reduces the risk of generating incorrect or incomplete translations at the expense of conversion coverage.
+
+\textbf{Semantic preservation.} Successful XML generation and local validation do not guarantee complete semantic equivalence between the original Sigma rule and the generated Wazuh rule. Although the converter rejects known unsupported constructs, differences in field representation, missing-field handling, negation, and regular expression semantics may affect matching behaviour. Furthermore, the local matcher uses Python's \texttt{re} module rather than the PCRE2 engine used by Wazuh. Its results should therefore be considered preliminary validation rather than definitive evidence of semantic equivalence.
+
+\textbf{Limited laboratory evaluation.} The laboratory experiment covered seven generated Wazuh rules derived from six Sigma source files. Although all seven rules produced the expected alerts, the selected cases did not exercise every supported field, modifier, and condition form. Only two negative actions were performed, and event reception could not be independently confirmed for the ordinary Notepad launch. Consequently, the experiment does not provide sufficient evidence to estimate detection accuracy or false-positive rates in operational environments.
+
+\textbf{Dependence on the target environment.} The generated rules rely on the decoder field names, event representation, and parent rule observed in the laboratory Wazuh configuration. Differences in Wazuh versions, Sysmon configurations, or existing rulesets may affect their behaviour. Competing rules may also prevent the expected custom alert from being reported, while decoder transformations, such as trimming trailing whitespace, may alter the values used for matching.
+
+\textbf{Deployment and operational validation.} The current implementation generates XML rules for manual review and deployment. It does not automatically resolve rule identifier conflicts with existing rulesets or verify the operational behaviour of every generated rule. The December offline evaluation reproduced the previously deployed XML but did not reassess the live Wazuh environment. Further validation using representative endpoint activity and archived raw events is required before deployment in a production SOC.
